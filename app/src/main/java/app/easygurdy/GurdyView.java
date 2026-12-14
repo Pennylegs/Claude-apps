@@ -761,8 +761,11 @@ final class GurdyView extends View {
         int[] chord = chordIdx != 0 && currentMelody != Integer.MIN_VALUE
                 ? Music.chord(currentMelody, root, mode, chordIdx) : null;
 
+        // raised (Piano) keys come first in the list so they win hit tests, but must be drawn last
+        for (int pass = 0; pass < 2; pass++)
         for (int i = 0; i < keys.size(); i++) {
             Key k = keys.get(i);
+            if ((k.kind == K_UPPER) != (pass == 1)) continue;
             boolean pressed = isPressed(i);
             boolean sounding = k.midi == currentMelody;
             boolean isRoot = Music.mod(k.midi - root, 12) == 0;
@@ -914,7 +917,13 @@ final class GurdyView extends View {
         String status = buzzing ? "BZZZ!" : (speed < 0.12f
                 ? (crankMode == Instrument.CRANK_AUTO ? "tap: buzz" : crankMode == Instrument.CRANK_FLYWHEEL
                 ? "flick me" : "spin me") : "");
-        if (status.length() > 0) c.drawText(status, cx, cy - R * 0.32f, text);
+        if (status.length() > 0) {
+            float sy = cy - R * 0.32f, tw = text.measureText(status) / 2 + 10 * dp, th = text.getTextSize();
+            tmp.set(cx - tw, sy - th * 1.05f, cx + tw, sy + th * 0.4f);
+            fill.setColor(0xCC140D08);
+            c.drawRoundRect(tmp, th * 0.5f, th * 0.5f, fill);
+            c.drawText(status, cx, sy, text);
+        }
         text.setColor(MUTED);
         text.setTextSize(Math.min(12 * dp, R * 0.11f));
         c.drawText(String.format(Locale.US, "%.1f turns/s", speed), cx, Math.min(cy + meterR + 16 * dp, h - 4 * dp), text);
@@ -956,7 +965,7 @@ final class GurdyView extends View {
                 "MORE: drones on/off, smooth slides, crank on the left side.",
                 "#Tap anywhere to start",
         };
-        float ts = Math.min(15 * dp, tmp.height() / (lines.length * 1.75f));
+        float ts = Math.min(19 * dp, tmp.height() / (lines.length * 1.75f));
         float y = tmp.top + ts * 2.1f;
         text.setTextAlign(Paint.Align.LEFT);
         for (String l : lines) {

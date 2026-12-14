@@ -43,6 +43,7 @@ public class GurdyViewTest {
         view.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY));
         view.layout(0, 0, w, h);
+        view.setOverlaysForTest(false, false); // dismiss the first-launch help
     }
 
     private void shot(String name) throws Exception {
