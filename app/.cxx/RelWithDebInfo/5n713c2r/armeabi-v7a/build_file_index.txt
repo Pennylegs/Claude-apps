@@ -1,0 +1,1 @@
+/home/user/EasyGurdy/app/src/main/cpp/CMakeLists.txt

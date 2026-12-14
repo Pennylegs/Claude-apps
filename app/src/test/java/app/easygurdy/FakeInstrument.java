@@ -1,0 +1,20 @@
+package app.easygurdy;
+
+/** Records what the UI sends; reports a fixed wheel state for screenshots. */
+final class FakeInstrument implements Instrument {
+    float[] melody = new float[0];
+    boolean touching;
+    float fingerSpeed;
+    int crankMode;
+    long coupUntil;
+    float[] fakeState = {1.7f, 0.9f, 1.0f, 0.8f};
+
+    @Override public void start() {}
+    @Override public void stop() {}
+    @Override public void setMelody(float[] hz) { melody = hz.clone(); }
+    @Override public void setDrones(float d, float m, float t) {}
+    @Override public void setOptions(boolean d, boolean m, boolean t, boolean g, int crank, float thr) { crankMode = crank; }
+    @Override public void setCrank(boolean touching, float speed, long lastMove) { this.touching = touching; fingerSpeed = speed; }
+    @Override public void coup(long until) { coupUntil = until; }
+    @Override public void readState(float[] out) { System.arraycopy(fakeState, 0, out, 0, 4); }
+}

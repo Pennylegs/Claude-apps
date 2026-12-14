@@ -1,0 +1,10 @@
+build/
+.gradle/
+*.apk
+!release/*.apk
+local.properties
+.idea/
+*.iml
+robotest/build/
+debug.keystore
+screenshots/

@@ -1,0 +1,8 @@
+[
+{
+  "directory": "/home/user/EasyGurdy/app/.cxx/Debug/u4zth322/armeabi-v7a",
+  "command": "/opt/android-sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++ --target=armv7-none-linux-androideabi23 --sysroot=/opt/android-sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/sysroot -Dgurdy_EXPORTS -isystem /root/.gradle/caches/9.9.4/transforms/1d183cca3d4e965eab53a122abd9e895/transformed/oboe-1.11.2/prefab/modules/oboe/include -g -DANDROID -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -D_FORTIFY_SOURCE=2 -march=armv7-a -mthumb -Wformat -Werror=format-security   -fno-limit-debug-info  -fPIC -O3 -ffast-math -Wall -o CMakeFiles/gurdy.dir/gurdy_engine.cpp.o -c /home/user/EasyGurdy/app/src/main/cpp/gurdy_engine.cpp",
+  "file": "/home/user/EasyGurdy/app/src/main/cpp/gurdy_engine.cpp",
+  "output": "CMakeFiles/gurdy.dir/gurdy_engine.cpp.o"
+}
+]
