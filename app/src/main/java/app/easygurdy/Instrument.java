@@ -16,6 +16,9 @@ interface Instrument {
     void setOptions(boolean droneOn, boolean moucheOn, boolean trompOn, boolean glide, int crankMode,
                     float buzzThreshold);
 
+    /** Instrument voice: an index into GurdyView.SOUND_NAMES. */
+    void setSound(int index);
+
     /** Finger on the crank: speed in wheel revolutions/second, time of the last movement. */
     void setCrank(boolean touching, float fingerSpeed, long lastMoveNanos);
 

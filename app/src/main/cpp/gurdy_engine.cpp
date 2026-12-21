@@ -148,6 +148,10 @@ JNI(void, nSetCrank)(JNIEnv*, jclass, jboolean touching, jfloat fingerSpeed, jlo
     s.touching = touching;
 }
 
+JNI(void, nSetSound)(JNIEnv*, jclass, jint index) {
+    engine()->synth.preset = std::max(0, std::min(int(index), gurdy::kPresetCount - 1));
+}
+
 JNI(void, nCoup)(JNIEnv*, jclass, jlong untilNanos) { engine()->synth.coupUntilNanos = untilNanos; }
 
 JNI(void, nReadState)(JNIEnv* env, jclass, jfloatArray out) {

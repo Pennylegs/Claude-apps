@@ -6,6 +6,7 @@ final class FakeInstrument implements Instrument {
     boolean touching;
     float fingerSpeed;
     int crankMode;
+    int sound;
     long coupUntil;
     float[] fakeState = {1.7f, 0.9f, 1.0f, 0.8f};
 
@@ -16,5 +17,6 @@ final class FakeInstrument implements Instrument {
     @Override public void setOptions(boolean d, boolean m, boolean t, boolean g, int crank, float thr) { crankMode = crank; }
     @Override public void setCrank(boolean touching, float speed, long lastMove) { this.touching = touching; fingerSpeed = speed; }
     @Override public void coup(long until) { coupUntil = until; }
+    @Override public void setSound(int index) { sound = index; }
     @Override public void readState(float[] out) { System.arraycopy(fakeState, 0, out, 0, 4); }
 }

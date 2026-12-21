@@ -85,6 +85,15 @@ public class GurdyViewTest {
             shot("layout_" + names[l]);
             touch(MotionEvent.ACTION_UP, 0, p[0], p[1], t0 + 10);
         }
+        // the SOUND button cycles every voice and wraps around
+        float[] sb = view.soundButtonForTest();
+        for (int i = 1; i <= GurdyView.SOUND_NAMES.length; i++) {
+            touch(MotionEvent.ACTION_DOWN, 0, sb[0], sb[1], t0);
+            touch(MotionEvent.ACTION_UP, 0, sb[0], sb[1], t0 + 50);
+            assertEquals(i % GurdyView.SOUND_NAMES.length, inst.sound);
+            if (i == 1) shot("sound_electric");
+            if (i == 3) shot("sound_organ");
+        }
         view.setLayoutForTest(GurdyView.LAYOUT_THUMB, true, 0);
         shot("layout_thumb_lefthanded");
         view.setOverlaysForTest(false, true);

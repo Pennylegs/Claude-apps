@@ -49,9 +49,14 @@ final class GurdyView extends View {
     private static final String[] LAYOUT_NAMES = {"Thumb", "Grid", "Rows", "Piano"};
 
     // ---- top bar ----
-    private static final int B_KEY = 0, B_MODE = 1, B_LAYOUT = 2, B_CHORD = 3, B_DOG = 4, B_CRANK = 5,
-            B_MORE = 6, NB = 7;
-    private static final String[] B_CAPTIONS = {"KEY", "SCALE", "KEYBOARD", "CHORDS", "BUZZ AT", "CRANK", ""};
+    private static final int B_SOUND = 0, B_KEY = 1, B_MODE = 2, B_LAYOUT = 3, B_CHORD = 4, B_DOG = 5,
+            B_CRANK = 6, B_MORE = 7, NB = 8;
+    private static final String[] B_CAPTIONS = {"SOUND", "KEY", "SCALE", "KEYBOARD", "CHORDS", "BUZZ AT",
+            "CRANK", ""};
+    /** Instrument voices, in the order of kPresets in gurdy_presets.h (checked by a unit test). */
+    static final String[] SOUND_NAMES = {"Gurdy", "Electric", "Pipes", "Organ", "Nyckel", "Synth", "Choir"};
+    /** Which voices have the trompette's buzzing bridge (preset buzz > 0). */
+    static final boolean[] SOUND_BUZZES = {true, true, false, false, false, true, false};
     private static final String[] DOG_NAMES = {"Easy", "Med", "Hard"};
     private static final float[] DOG_THRESH = {1.15f, 1.45f, 1.8f};
     private static final String[] CRANK_NAMES = {"Hand", "Flywheel", "Auto"};
@@ -78,7 +83,7 @@ final class GurdyView extends View {
     private final float dp, mm;
 
     // ---- settings ----
-    private int keyIdx, modeIdx, chordIdx, dogIdx, layoutIdx, crankMode;
+    private int keyIdx, modeIdx, chordIdx, dogIdx, layoutIdx, crankMode, soundIdx;
     private boolean glide, droneOn, moucheOn, trompOn, swapHands;
     private boolean showHelp, showSettings;
 
@@ -133,6 +138,7 @@ final class GurdyView extends View {
         dogIdx = prefs.getInt("dog", 1);
         layoutIdx = prefs.getInt("layout", LAYOUT_THUMB);
         crankMode = prefs.getInt("crank", Instrument.CRANK_HAND);
+        soundIdx = Math.max(0, Math.min(SOUND_NAMES.length - 1, prefs.getInt("sound", 0)));
         glide = prefs.getBoolean("glide", false);
         droneOn = prefs.getBoolean("drone", true);
         moucheOn = prefs.getBoolean("mouche", true);
@@ -169,6 +175,10 @@ final class GurdyView extends View {
         showSettings = settings;
     }
 
+    float[] soundButtonForTest() {
+        return new float[]{buttons[B_SOUND].centerX(), buttons[B_SOUND].centerY()};
+    }
+
     int keyCountForTest() {
         return keys.size();
     }
@@ -193,7 +203,7 @@ final class GurdyView extends View {
 
     private void save() {
         prefs.edit().putInt("key", keyIdx).putInt("mode", modeIdx).putInt("chord", chordIdx)
-                .putInt("dog", dogIdx).putInt("layout", layoutIdx).putInt("crank", crankMode)
+                .putInt("dog", dogIdx).putInt("layout", layoutIdx).putInt("crank", crankMode).putInt("sound", soundIdx)
                 .putBoolean("glide", glide).putBoolean("drone", droneOn).putBoolean("mouche", moucheOn)
                 .putBoolean("tromp", trompOn).putBoolean("swap", swapHands)
                 .putBoolean("helpSeen2", !showHelp).apply();
@@ -212,6 +222,7 @@ final class GurdyView extends View {
         int r = root();
         inst.setDrones(Music.hz(r - 24), Music.hz(r - 12), Music.hz(r - 5));
         inst.setOptions(droneOn, moucheOn, trompOn, glide, crankMode, DOG_THRESH[dogIdx]);
+        inst.setSound(soundIdx);
         for (int i = 0; i < MAXP; i++) if (role[i] >= 0) role[i] = R_NONE;
         if (wheelPointer >= 0) {
             wheelPointer = -1;
@@ -632,6 +643,7 @@ final class GurdyView extends View {
             case B_CHORD: chordIdx = (chordIdx + 1) % Music.CHORD_NAMES.length; break;
             case B_DOG: dogIdx = (dogIdx + 1) % DOG_NAMES.length; break;
             case B_CRANK: crankMode = (crankMode + 1) % CRANK_NAMES.length; break;
+            case B_SOUND: soundIdx = (soundIdx + 1) % SOUND_NAMES.length; break;
             case B_MORE: showSettings = true; break;
         }
         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
@@ -659,8 +671,9 @@ final class GurdyView extends View {
             case B_MODE: return Music.MODE_NAMES[modeIdx];
             case B_LAYOUT: return LAYOUT_NAMES[layoutIdx];
             case B_CHORD: return Music.CHORD_NAMES[chordIdx];
-            case B_DOG: return DOG_NAMES[dogIdx];
+            case B_DOG: return SOUND_BUZZES[soundIdx] ? DOG_NAMES[dogIdx] : "—";
             case B_CRANK: return CRANK_NAMES[crankMode];
+            case B_SOUND: return SOUND_NAMES[soundIdx];
             default: return "";
         }
     }
@@ -695,6 +708,7 @@ final class GurdyView extends View {
         float t = (System.nanoTime() - startNanos) / 1e9f;
         inst.readState(state);
         float speed = state[0], angle = state[1], level = state[2], buzz = state[3];
+        if (!SOUND_BUZZES[soundIdx]) buzz = 0; // this voice has no buzzing bridge
 
         drawButtons(c);
         drawKeys(c);
@@ -735,7 +749,8 @@ final class GurdyView extends View {
                 drawPanelButton(c, r, showSettings, "MORE", "☰");
                 continue;
             }
-            boolean lit = (i == B_CHORD && chordIdx != 0) || (i == B_CRANK && crankMode != Instrument.CRANK_HAND);
+            boolean lit = (i == B_CHORD && chordIdx != 0) || (i == B_CRANK && crankMode != Instrument.CRANK_HAND)
+                    || (i == B_SOUND && soundIdx != 0);
             drawPanelButton(c, r, lit, B_CAPTIONS[i], buttonValue(i));
         }
     }
@@ -867,7 +882,7 @@ final class GurdyView extends View {
         boolean buzzing = buzz > 0.05f && trompOn;
         stroke.setColor(buzzing ? RED : AMBER);
         if (sweep > 0.5f) c.drawArc(tmp, 135, sweep, false, stroke);
-        if (trompOn) { // buzz threshold tick
+        if (trompOn && SOUND_BUZZES[soundIdx]) { // buzz threshold tick
             double rad = Math.toRadians(135 + Math.min(DOG_THRESH[dogIdx] / maxS, 1f) * 270f);
             stroke.setStrokeWidth(3 * dp);
             stroke.setColor(RED);
@@ -961,6 +976,7 @@ final class GurdyView extends View {
                 "  the next row out continues where the last one ended. Highest key wins.",
                 "SLIDING CHORDS: set CHORDS to Duet/Triad/Fifths and slide along the keys.",
                 "BUZZ: spin faster than the red tick (or tap the wheel in Auto) to buzz.",
+                "SOUND: Gurdy, Electric, Pipes, Organ, Nyckel, Synth or Choir voices.",
                 "KEYBOARD: Thumb fan, Grid pads, Rows, or Piano (all 12 notes).",
                 "MORE: drones on/off, smooth slides, crank on the left side.",
                 "#Tap anywhere to start",
