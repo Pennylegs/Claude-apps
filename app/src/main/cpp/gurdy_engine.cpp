@@ -39,13 +39,21 @@ public:
         if (tuner_) tuner_->tune();  // shrinks the buffer to the lowest glitch-free size
         auto* out = static_cast<float*>(data);
         const int ch = stream->getChannelCount();
-        if (ch == 1) {
-            synth.render(out, frames, nowNanos());
-        } else {
-            if (int(scratch_.size()) < frames) scratch_.resize(frames);  // rare: first callbacks only
-            synth.render(scratch_.data(), frames, nowNanos());
-            for (int i = 0; i < frames; i++)
-                for (int c = 0; c < ch; c++) out[i * ch + c] = scratch_[i];
+        const int64_t now = nowNanos();
+        for (int done = 0; done < frames;) {  // in chunks that fit the preallocated buffers
+            const int n = std::min(frames - done, kChunk);
+            synth.render(left_.data(), right_.data(), n, now);
+            float* o = out + done * ch;
+            for (int i = 0; i < n; i++) {
+                if (ch == 1) {
+                    o[i] = 0.5f * (left_[i] + right_[i]);
+                } else {
+                    o[i * ch] = left_[i];
+                    o[i * ch + 1] = right_[i];
+                    for (int c = 2; c < ch; c++) o[i * ch + c] = 0.f;
+                }
+            }
+            done += n;
         }
         return oboe::DataCallbackResult::Continue;
     }
@@ -64,7 +72,8 @@ private:
     std::mutex mutex_;
     std::shared_ptr<oboe::AudioStream> stream_;
     std::unique_ptr<oboe::LatencyTuner> tuner_;
-    std::vector<float> scratch_ = std::vector<float>(4096);
+    static constexpr int kChunk = 1024;
+    std::vector<float> left_ = std::vector<float>(kChunk), right_ = std::vector<float>(kChunk);
     bool wantRunning_ = false;
 
     bool openLocked() {
@@ -74,7 +83,7 @@ private:
             ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
             ->setSharingMode(oboe::SharingMode::Exclusive)
             ->setFormat(oboe::AudioFormat::Float)
-            ->setChannelCount(oboe::ChannelCount::Mono)
+            ->setChannelCount(oboe::ChannelCount::Stereo)
             ->setUsage(oboe::Usage::Game)
             ->setContentType(oboe::ContentType::Music)
             ->setDataCallback(this)
@@ -154,8 +163,24 @@ JNI(void, nSetSound)(JNIEnv*, jclass, jint index) {
 
 JNI(void, nCoup)(JNIEnv*, jclass, jlong untilNanos) { engine()->synth.coupUntilNanos = untilNanos; }
 
+JNI(void, nSetHarmonics)(JNIEnv* env, jclass, jfloatArray levels) {
+    auto& s = engine()->synth;
+    const jsize n = std::min<jsize>(env->GetArrayLength(levels), gurdy::Synth::kHarmonics);
+    jfloat buf[gurdy::Synth::kHarmonics];
+    env->GetFloatArrayRegion(levels, 0, n, buf);
+    for (int i = 0; i < n; i++) s.harmonic[i].store(std::max(0.f, std::min(1.f, buf[i])));
+}
+
+JNI(void, nSetSpace)(JNIEnv*, jclass, jint space) {
+    engine()->synth.space = std::max(0, std::min(int(space), gurdy::Synth::kSpaces - 1));
+}
+
+JNI(void, nLoop)(JNIEnv*, jclass, jint command) { engine()->synth.loopCommand(command); }
+
 JNI(void, nReadState)(JNIEnv* env, jclass, jfloatArray out) {
     auto& s = engine()->synth;
-    jfloat v[4] = {s.wheelSpeed.load(), s.wheelAngle.load(), s.level.load(), s.buzz.load()};
-    env->SetFloatArrayRegion(out, 0, 4, v);
+    jfloat v[8] = {s.wheelSpeed.load(), s.wheelAngle.load(), s.level.load(), s.buzz.load(),
+                   float(s.loopState.load()), s.loopPosition.load(), s.loopSeconds.load(),
+                   float(s.loopLayers.load())};
+    env->SetFloatArrayRegion(out, 0, std::min<jsize>(8, env->GetArrayLength(out)), v);
 }

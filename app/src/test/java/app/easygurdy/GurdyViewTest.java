@@ -75,6 +75,55 @@ public class GurdyViewTest {
         e.recycle();
     }
 
+    private void tap(float x, float y) {
+        touch(MotionEvent.ACTION_DOWN, 0, x, y, t0);
+        touch(MotionEvent.ACTION_UP, 0, x, y, t0 + 40);
+    }
+
+    private void tap(android.graphics.RectF r) {
+        tap(r.centerX(), r.centerY());
+    }
+
+    /** Dragging a drawbar sets that harmonic; every voice tile selects its voice. */
+    @Test
+    public void soundPanelDrawbarsAndVoices() {
+        view.setOverlaysForTest(false, false, true);
+        android.graphics.RectF bar = view.drawbarForTest(3);  // 4th harmonic
+        touch(MotionEvent.ACTION_DOWN, 0, bar.centerX(), bar.bottom - 2, t0);
+        touch(MotionEvent.ACTION_MOVE, 0, bar.centerX(), bar.top + bar.height() * 0.25f, t0 + 30);
+        assertEquals(0.75f, inst.harmonics[3], 0.03f);
+        touch(MotionEvent.ACTION_MOVE, 0, bar.centerX(), bar.top - 50, t0 + 60);  // past the top: full
+        assertEquals(1.0f, inst.harmonics[3], 1e-6f);
+        touch(MotionEvent.ACTION_UP, 0, bar.centerX(), bar.top - 50, t0 + 90);
+        assertTrue("drag must not close the panel", view.soundPanelOpenForTest());
+        for (int i = 0; i < GurdyView.SOUND_NAMES.length; i++) {
+            tap(view.voiceTileForTest(i));
+            assertEquals(i, inst.sound);
+        }
+        tap(5, 5); // outside the panel closes it
+        assertTrue(!view.soundPanelOpenForTest());
+    }
+
+    /** Looper buttons send their commands on press; Clear needs a second tap. */
+    @Test
+    public void looperButtons() {
+        inst.fakeState[4] = Instrument.LOOP_PLAYING;
+        view.draw(new Canvas(Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888))); // reads state
+        android.graphics.RectF rec = view.loopButtonForTest(0);
+        touch(MotionEvent.ACTION_DOWN, 0, rec.centerX(), rec.centerY(), t0);
+        assertEquals(Integer.valueOf(Instrument.LOOP_TAP), inst.loopCommands.get(0)); // on press
+        touch(MotionEvent.ACTION_UP, 0, rec.centerX(), rec.centerY(), t0 + 30);
+        tap(view.loopButtonForTest(1));
+        tap(view.loopButtonForTest(2));
+        tap(view.loopButtonForTest(3));               // arms Clear only
+        assertEquals(3, inst.loopCommands.size());
+        tap(view.loopButtonForTest(3));               // confirms
+        assertEquals(java.util.Arrays.asList(Instrument.LOOP_TAP, Instrument.LOOP_PLAY_STOP, Instrument.LOOP_UNDO,
+                Instrument.LOOP_CLEAR), inst.loopCommands);
+        // the loop buttons never turn the crank
+        assertTrue(!inst.touching);
+    }
+
     @Test
     public void screenshots() throws Exception {
         String[] names = {"thumb", "grid", "rows", "piano"};
@@ -85,16 +134,21 @@ public class GurdyViewTest {
             shot("layout_" + names[l]);
             touch(MotionEvent.ACTION_UP, 0, p[0], p[1], t0 + 10);
         }
-        // the SOUND button cycles every voice and wraps around
+        shot("looper_strip");
+        // SOUND opens the sound panel
         float[] sb = view.soundButtonForTest();
-        for (int i = 1; i <= GurdyView.SOUND_NAMES.length; i++) {
-            touch(MotionEvent.ACTION_DOWN, 0, sb[0], sb[1], t0);
-            touch(MotionEvent.ACTION_UP, 0, sb[0], sb[1], t0 + 50);
-            assertEquals(i % GurdyView.SOUND_NAMES.length, inst.sound);
-            if (i == 1) shot("sound_electric");
-            if (i == 3) shot("sound_organ");
-        }
-        view.setLayoutForTest(GurdyView.LAYOUT_THUMB, true, 0);
+        tap(sb[0], sb[1]);
+        assertTrue(view.soundPanelOpenForTest());
+        tap(view.voiceTileForTest(9));               // Glass
+        assertEquals(9, inst.sound);
+        tap(view.recipeForTest(4));                  // Bell recipe
+        assertEquals(0.7f, inst.harmonics[2], 1e-6f);
+        tap(view.spaceChipForTest(3));               // Hall
+        assertEquals(3, inst.space);
+        shot("sound_panel");
+        tap(view.voiceTileForTest(11));              // Done
+        assertTrue(!view.soundPanelOpenForTest());
+        view.setLayoutForTest(GurdyView.LAYOUT_THUMB, true, 0);        view.setLayoutForTest(GurdyView.LAYOUT_THUMB, true, 0);
         shot("layout_thumb_lefthanded");
         view.setOverlaysForTest(false, true);
         shot("overlay_more");

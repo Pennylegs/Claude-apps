@@ -1,3 +1,0 @@
-/home/user/EasyGurdy/app/.cxx/Debug/u4zth322/armeabi-v7a/CMakeFiles/gurdy.dir
-/home/user/EasyGurdy/app/.cxx/Debug/u4zth322/armeabi-v7a/CMakeFiles/edit_cache.dir
-/home/user/EasyGurdy/app/.cxx/Debug/u4zth322/armeabi-v7a/CMakeFiles/rebuild_cache.dir

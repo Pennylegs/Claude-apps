@@ -1,3 +1,0 @@
-/home/user/EasyGurdy/app/.cxx/RelWithDebInfo/5n713c2r/x86_64/CMakeFiles/gurdy.dir
-/home/user/EasyGurdy/app/.cxx/RelWithDebInfo/5n713c2r/x86_64/CMakeFiles/edit_cache.dir
-/home/user/EasyGurdy/app/.cxx/RelWithDebInfo/5n713c2r/x86_64/CMakeFiles/rebuild_cache.dir

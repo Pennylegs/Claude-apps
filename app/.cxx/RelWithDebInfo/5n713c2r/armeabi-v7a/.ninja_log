@@ -1,7 +1,0 @@
-# ninja log v6
-0	641	1797214508198967987	CMakeFiles/gurdy.dir/gurdy_engine.cpp.o	779f49f2ab3917ae
-641	656	1797214508840175771	/home/user/EasyGurdy/app/build/intermediates/cxx/RelWithDebInfo/5n713c2r/obj/armeabi-v7a/libgurdy.so	5e5021d341670d4a
-2	775	1797831729952798614	CMakeFiles/gurdy.dir/gurdy_engine.cpp.o	779f49f2ab3917ae
-775	1029	1797831730724798579	/home/user/EasyGurdy/app/build/intermediates/cxx/RelWithDebInfo/5n713c2r/obj/armeabi-v7a/libgurdy.so	5e5021d341670d4a
-1	797	1797831810424795000	CMakeFiles/gurdy.dir/gurdy_engine.cpp.o	779f49f2ab3917ae
-797	815	1797831811220794964	/home/user/EasyGurdy/app/build/intermediates/cxx/RelWithDebInfo/5n713c2r/obj/armeabi-v7a/libgurdy.so	5e5021d341670d4a

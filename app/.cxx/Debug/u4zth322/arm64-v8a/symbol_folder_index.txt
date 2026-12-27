@@ -1,1 +1,0 @@
-/home/user/EasyGurdy/app/build/intermediates/cxx/Debug/u4zth322/obj/arm64-v8a

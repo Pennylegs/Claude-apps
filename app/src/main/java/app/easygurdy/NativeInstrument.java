@@ -20,6 +20,9 @@ final class NativeInstrument implements Instrument {
     @Override public void setCrank(boolean touching, float speed, long lastMove) { nSetCrank(touching, speed, lastMove); }
     @Override public void coup(long untilNanos) { nCoup(untilNanos); }
     @Override public void setSound(int index) { nSetSound(index); }
+    @Override public void setHarmonics(float[] levels) { nSetHarmonics(levels); }
+    @Override public void setSpace(int space) { nSetSpace(space); }
+    @Override public void loop(int command) { nLoop(command); }
     @Override public void readState(float[] out) { nReadState(out); }
 
     private static native boolean nStart();
@@ -31,5 +34,8 @@ final class NativeInstrument implements Instrument {
     private static native void nSetCrank(boolean touching, float fingerSpeed, long lastMoveNanos);
     private static native void nCoup(long untilNanos);
     private static native void nSetSound(int index);
+    private static native void nSetHarmonics(float[] levels);
+    private static native void nSetSpace(int space);
+    private static native void nLoop(int command);
     private static native void nReadState(float[] out);
 }

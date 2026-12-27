@@ -4,6 +4,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <string>
 #include <vector>
 
 #include "gurdy_synth.h"
@@ -12,6 +14,19 @@ using gurdy::Synth;
 
 static int failures = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { std::printf("FAIL: " __VA_ARGS__); std::printf("\n"); failures++; } } while (0)
+
+// renders stereo and returns the mid (L+R)/2 signal for the mono checks
+static std::vector<float> gL(8192), gR(8192);
+static void renderMid(Synth& s, float* out, int n, int64_t t) {
+    s.render(gL.data(), gR.data(), n, t);
+    for (int i = 0; i < n; i++) out[i] = 0.5f * (gL[i] + gR[i]);
+}
+
+static int presetIndex(const char* name) {
+    for (int i = 0; i < gurdy::kPresetCount; i++) if (std::string(gurdy::kPresets[i].name) == name) return i;
+    std::printf("no preset %s\n", name);
+    std::exit(1);
+}
 
 static float hz(float midi) { return 440.f * std::pow(2.f, (midi - 69.f) / 12.f); }
 
@@ -30,7 +45,7 @@ int main(int argc, char** argv) {
         int blocks = int(seconds * sr / block);
         for (int b = 0; b < blocks; b++) {
             each(b * block / sr);
-            s.render(buf.data(), block, t);
+            renderMid(s, buf.data(), block, t);
             t += blockNs;
             for (float v : buf) {
                 if (!std::isfinite(v)) bad = true;
@@ -77,7 +92,7 @@ int main(int argc, char** argv) {
 
     // performance: how much faster than real time?
     auto c0 = std::chrono::steady_clock::now();
-    for (int i = 0; i < 2000; i++) s.render(buf.data(), block, t);
+    for (int i = 0; i < 2000; i++) renderMid(s, buf.data(), block, t);
     double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - c0).count();
     double rt = (2000.0 * block / sr) / secs;
 
@@ -113,7 +128,7 @@ int main(int argc, char** argv) {
             int m = mel[int(sec * 3) % 8];
             v.melodyHz[0] = hz(m); v.melodyHz[1] = hz(m - 4);
             v.melodyCount = 2;
-            v.render(buf.data(), block, tt);
+            renderMid(v, buf.data(), block, tt);
             tt += blockNs;
             for (float x : buf) {
                 if (!std::isfinite(x)) nonFinite = true;
@@ -134,10 +149,157 @@ int main(int argc, char** argv) {
         Synth q(sr);
         q.preset = pi;
         float qp = 0;
-        for (int b = 0; b < 100; b++) { q.render(buf.data(), block, 0); for (float x : buf) qp = std::max(qp, std::fabs(x)); }
+        for (int b = 0; b < 100; b++) { renderMid(q, buf.data(), block, 0); for (float x : buf) qp = std::max(qp, std::fabs(x)); }
         CHECK(qp < 1e-3f, "%s: sound without cranking (%.4f)", gurdy::kPresets[pi].name, qp);
     }
     CHECK(rmsMax / rmsMin < 1.6f, "voices unbalanced: %.3f..%.3f", rmsMin, rmsMax);
+
+    // ---- harmonics: each drawbar adds energy at exactly its multiple of the melody note ----
+    {
+        auto bandEnergy = [&](const std::vector<float>& x, float f) {  // Goertzel in 0.1 s chunks
+            const int chunk = int(sr * 0.1f);
+            double w = 2 * M_PI * f / sr, c = 2 * std::cos(w), e = 0;
+            for (size_t c0 = 0; c0 + chunk <= x.size(); c0 += chunk) {
+                double s1 = 0, s2 = 0;
+                for (int i = 0; i < chunk; i++) { double s0 = x[c0 + i] + c * s1 - s2; s2 = s1; s1 = s0; }
+                e += s1 * s1 + s2 * s2 - c * s1 * s2;
+            }
+            return e;
+        };
+        auto capture = [&](int bar, float amount) {
+            Synth h(sr);
+            h.preset = presetIndex("Glass");  // pure sine, so harmonics stand out
+            h.space = 1;   // dry
+            h.droneOn = false; h.moucheOn = false; h.trompOn = false;
+            h.melodyHz[0] = 220.f;
+            h.melodyCount = 1;
+            if (bar >= 0) h.harmonic[bar] = amount;
+            h.touching = true;
+            h.crankMode = gurdy::kAuto;
+            std::vector<float> x;
+            for (int b = 0; b < int(2.0f * sr / block); b++) {
+                renderMid(h, buf.data(), block, 0);
+                if (b * block > sr) x.insert(x.end(), buf.begin(), buf.end());
+            }
+            return x;
+        };
+        auto base = capture(-1, 0);
+        const float ratios[] = {0.5f, 2, 3, 4, 5, 6, 7, 8};
+        for (int k = 0; k < 8; k++) {
+            auto with = capture(k, 1.f);
+            double gain = bandEnergy(with, 220.f * ratios[k]) / (bandEnergy(base, 220.f * ratios[k]) + 1e-9);
+            CHECK(gain > 10, "harmonic bar %d (x%.1f) only %.1fx energy", k, ratios[k], gain);
+        }
+        // every bar at full: still finite and limited
+        Synth h(sr);
+        for (auto& hb : h.harmonic) hb = 1.f;
+        h.preset = presetIndex("Electric"); h.touching = true; h.crankMode = gurdy::kAuto;
+        float hp = 0;
+        for (int b = 0; b < 400; b++) { renderMid(h, buf.data(), block, 0); for (float v : buf) { hp = std::max(hp, std::fabs(v)); if (!std::isfinite(v)) bad = true; } }
+        CHECK(hp < 1.f && !bad, "all harmonics: peak %.3f", hp);
+        std::printf("harmonics: all 8 drawbars add their harmonic; all-on peak %.2f\n", hp);
+    }
+
+    // ---- stereo: Cathedral spreads the sound (left and right differ) ----
+    {
+        Synth st(sr);
+        st.space = 4; st.touching = true; st.crankMode = gurdy::kAuto;
+        st.harmonic[2] = 0.8f; st.harmonic[3] = 0.8f;
+        double ll = 0, rr = 0, lr = 0;
+        for (int b = 0; b < int(3 * sr / block); b++) {
+            st.render(gL.data(), gR.data(), block, 0);
+            if (b * block > sr) for (int i = 0; i < block; i++) { ll += gL[i] * gL[i]; rr += gR[i] * gR[i]; lr += gL[i] * gR[i]; }
+        }
+        double corr = lr / std::sqrt(ll * rr);
+        std::printf("stereo: L/R correlation %.2f (1.00 would be mono)\n", corr);
+        CHECK(corr < 0.97 && corr > 0.3, "stereo correlation %.2f", corr);
+    }
+
+    // ---- throat singing climbs the harmonic series as the wheel speeds up ----
+    {
+        auto peakHarmonic = [&](float crank) {
+            Synth th(sr);
+            th.preset = presetIndex("Throat");
+            th.space = 1; th.droneOn = false; th.moucheOn = false; th.trompOn = false;
+            th.melodyHz[0] = 110.f; th.melodyCount = 1; th.touching = true;
+            std::vector<float> x;
+            int64_t tt = 0;
+            for (int b = 0; b < int(2.0f * sr / block); b++) {
+                th.fingerSpeed = crank; th.lastMoveNanos = tt;
+                renderMid(th, buf.data(), block, tt); tt += blockNs;
+                if (b * block > sr) x.insert(x.end(), buf.begin(), buf.end());
+            }
+            int best = 0; double bestE = 0;
+            // short (0.1 s) analysis chunks: the wheel's slight pitch wobble would smear a long one
+            const int chunk = int(sr * 0.1f);
+            for (int h = 2; h <= 14; h++) {
+                double w = 2 * M_PI * 110.0 * h / sr, c = 2 * std::cos(w), e = 0;
+                for (size_t c0 = 0; c0 + chunk <= x.size(); c0 += chunk) {
+                    double s1 = 0, s2 = 0;
+                    for (int i = 0; i < chunk; i++) { double s0 = x[c0 + i] + c * s1 - s2; s2 = s1; s1 = s0; }
+                    e += s1 * s1 + s2 * s2 - c * s1 * s2;
+                }
+                if (e > bestE) { bestE = e; best = h; }
+            }
+            return best;
+        };
+        int slow = peakHarmonic(0.5f), fast = peakHarmonic(1.25f);
+        std::printf("throat: loudest harmonic %d when cranking slowly, %d when fast\n", slow, fast);
+        CHECK(fast > slow + 2, "throat harmonic does not climb (%d -> %d)", slow, fast);
+    }
+
+    // ---- looper: record, play back, overdub, undo, stop, clear ----
+    {
+        Synth lp(sr);
+        lp.crankMode = gurdy::kAuto;  // keeps sounding on its own
+        lp.space = 1;
+        auto runSec = [&](Synth& s, float sec, double* energy) {
+            double e = 0;
+            for (int b = 0; b < int(sec * sr / block); b++) {
+                s.render(gL.data(), gR.data(), block, 0);
+                for (int i = 0; i < block; i++) e += gL[i] * gL[i];
+            }
+            if (energy) *energy = e / (sec * sr);
+        };
+        using L = gurdy::Looper;
+        runSec(lp, 0.5f, nullptr);
+        lp.loopCommand(L::kTap);  // start recording
+        runSec(lp, 1.0f, nullptr);
+        CHECK(lp.loopState == L::kRecording, "not recording");
+        lp.loopCommand(L::kTap);  // close the loop
+        runSec(lp, 0.05f, nullptr);
+        CHECK(lp.loopState == L::kPlaying, "not playing after closing loop");
+        CHECK(std::fabs(lp.loopSeconds - 1.0f) < 0.02f, "loop length %.3f s", lp.loopSeconds.load());
+        // silence the live instrument: the loop alone should still sound
+        lp.crankMode = gurdy::kHand; lp.touching = false;
+        double live0, loopOnly;
+        runSec(lp, 3.0f, nullptr);  // wheel coasts to a stop
+        runSec(lp, 1.0f, &loopOnly);
+        lp.loopCommand(L::kPlayStop);  // stop
+        runSec(lp, 1.0f, &live0);
+        CHECK(lp.loopState == L::kStopped, "not stopped");
+        CHECK(loopOnly > 0.01 && live0 < 1e-6, "loop playback %.4f, stopped %.6f", loopOnly, live0);
+        lp.loopCommand(L::kPlayStop);  // play again
+        lp.crankMode = gurdy::kAuto;
+        lp.loopCommand(L::kTap);       // overdub a second layer
+        runSec(lp, 1.0f, nullptr);
+        lp.loopCommand(L::kTap);       // back to playing
+        lp.crankMode = gurdy::kHand;
+        runSec(lp, 3.0f, nullptr);
+        double twoLayers; runSec(lp, 1.0f, &twoLayers);
+        CHECK(lp.loopLayers == 2, "layers %d", lp.loopLayers.load());
+        lp.loopCommand(L::kUndo);      // remove the overdub
+        runSec(lp, 1.0f, nullptr);
+        double afterUndo; runSec(lp, 1.0f, &afterUndo);
+        CHECK(lp.loopLayers == 1, "layers after undo %d", lp.loopLayers.load());
+        CHECK(twoLayers > afterUndo * 1.5 && std::fabs(afterUndo - loopOnly) < loopOnly * 0.25,
+              "undo: two layers %.4f, after undo %.4f, original %.4f", twoLayers, afterUndo, loopOnly);
+        lp.loopCommand(L::kClear);
+        double cleared; runSec(lp, 1.0f, &cleared);
+        CHECK(lp.loopState == L::kEmpty && cleared < 1e-6, "clear left %.6f", cleared);
+        std::printf("looper: 1.00 s loop, playback %.4f, 2 layers %.4f, undo back to %.4f, clear ok\n",
+                    loopOnly, twoLayers, afterUndo);
+    }
 
     if (argc > 2) {  // a tour of every voice: crank up, a tune with chords, a few coups, let go
         std::vector<float> tour;
@@ -156,24 +318,63 @@ int main(int argc, char** argv) {
                 int m = tune[int(sec * 3.2f) % 12];
                 v.melodyHz[0] = hz(m); v.melodyHz[1] = hz(m - (m % 12 == 2 || m % 12 == 9 || m % 12 == 4 ? 3 : 4));
                 v.melodyCount = sec > 1.6f ? 2 : 1;
-                v.render(buf.data(), block, tt);
+                v.render(gL.data(), gR.data(), block, tt);
                 tt += blockNs;
-                tour.insert(tour.end(), buf.begin(), buf.end());
+                for (int i = 0; i < block; i++) { tour.push_back(gL[i]); tour.push_back(gR[i]); }
             }
-            tour.insert(tour.end(), int(sr * 0.4f), 0.f);
+            tour.insert(tour.end(), int(sr * 0.4f) * 2, 0.f);
+        }
+        // finale: a loop built in layers. Gurdy drone and tune, then Glass with bell harmonics
+        // in a cathedral on top, then Throat climbing its overtones over both.
+        {
+            Synth v(sr);
+            v.space = 4;
+            int64_t tt = 0;
+            const float loopLen = 3.75f;  // 12 notes at 3.2 per second
+            auto play = [&](float seconds, bool touch, int presetIdx, float startSec) {
+                v.preset = presetIdx;
+                for (int b = 0; b < int(seconds * sr / block); b++) {
+                    float sec = startSec + b * block / sr;
+                    v.touching = touch;
+                    v.fingerSpeed = presetIdx == presetIndex("Throat") ? 0.6f + 0.25f * std::fmod(sec, loopLen) : 1.1f;
+                    v.lastMoveNanos = tt;
+                    int m = tune[int(std::max(0.f, sec) * 3.2f) % 12] + (presetIdx == presetIndex("Glass") ? 12 : 0);
+                    if (presetIdx == presetIndex("Throat")) m = 55;
+                    v.melodyHz[0] = hz(m);
+                    v.melodyCount = 1;
+                    v.render(gL.data(), gR.data(), block, tt);
+                    tt += blockNs;
+                    for (int i = 0; i < block; i++) { tour.push_back(gL[i]); tour.push_back(gR[i]); }
+                }
+            };
+            using L = gurdy::Looper;
+            play(0.6f, true, 0, -0.6f);
+            v.loopCommand(L::kTap);
+            play(loopLen, true, 0, 0);
+            v.loopCommand(L::kTap);  // loop closes; Glass with bell harmonics overdubs
+            const float bell[8] = {0, 0.3f, 0.7f, 0, 0.6f, 0, 0.5f, 0};
+            for (int k = 0; k < 8; k++) v.harmonic[k] = bell[k];
+            v.loopCommand(L::kTap);
+            play(loopLen, true, presetIndex("Glass"), 0);
+            v.loopCommand(L::kTap);
+            for (auto& hb : v.harmonic) hb = 0.f;
+            play(loopLen, true, presetIndex("Throat"), 0);  // live on top of the loop
+            play(loopLen, false, 0, 0);                    // just the loop
+            v.loopCommand(L::kPlayStop);
+            play(2.0f, false, 0, 0);                       // reverb tail
         }
         FILE* f = std::fopen(argv[2], "wb");
-        int n = int(tour.size()), bytes = n * 2, rate = int(sr), br = rate * 2, v32;
+        int n = int(tour.size()), bytes = n * 2, rate = int(sr), br = rate * 4, v32;
         short v16;
         std::fwrite("RIFF", 1, 4, f); v32 = 36 + bytes; std::fwrite(&v32, 4, 1, f);
         std::fwrite("WAVEfmt ", 1, 8, f); v32 = 16; std::fwrite(&v32, 4, 1, f);
-        v16 = 1; std::fwrite(&v16, 2, 1, f); std::fwrite(&v16, 2, 1, f);
+        v16 = 1; std::fwrite(&v16, 2, 1, f); v16 = 2; std::fwrite(&v16, 2, 1, f);  // PCM, stereo
         std::fwrite(&rate, 4, 1, f); std::fwrite(&br, 4, 1, f);
-        v16 = 2; std::fwrite(&v16, 2, 1, f); v16 = 16; std::fwrite(&v16, 2, 1, f);
+        v16 = 4; std::fwrite(&v16, 2, 1, f); v16 = 16; std::fwrite(&v16, 2, 1, f);
         std::fwrite("data", 1, 4, f); std::fwrite(&bytes, 4, 1, f);
         for (float x : tour) { short s16 = short(std::max(-1.f, std::min(1.f, x)) * 32767); std::fwrite(&s16, 2, 1, f); }
         std::fclose(f);
-        std::printf("wrote voice tour (%.1f s) to %s\n", n / sr, argv[2]);
+        std::printf("wrote voice tour (%.1f s, stereo) to %s\n", n / 2 / sr, argv[2]);
     }
 
     if (argc > 1) {  // write a WAV to listen to

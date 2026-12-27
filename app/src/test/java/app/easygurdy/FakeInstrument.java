@@ -6,9 +6,11 @@ final class FakeInstrument implements Instrument {
     boolean touching;
     float fingerSpeed;
     int crankMode;
-    int sound;
+    int sound, space;
+    float[] harmonics = new float[8];
+    final java.util.List<Integer> loopCommands = new java.util.ArrayList<>();
     long coupUntil;
-    float[] fakeState = {1.7f, 0.9f, 1.0f, 0.8f};
+    float[] fakeState = {1.7f, 0.9f, 1.0f, 0.8f, 3, 0.62f, 7.5f, 2};
 
     @Override public void start() {}
     @Override public void stop() {}
@@ -18,5 +20,8 @@ final class FakeInstrument implements Instrument {
     @Override public void setCrank(boolean touching, float speed, long lastMove) { this.touching = touching; fingerSpeed = speed; }
     @Override public void coup(long until) { coupUntil = until; }
     @Override public void setSound(int index) { sound = index; }
-    @Override public void readState(float[] out) { System.arraycopy(fakeState, 0, out, 0, 4); }
+    @Override public void setHarmonics(float[] levels) { harmonics = levels.clone(); }
+    @Override public void setSpace(int s) { space = s; }
+    @Override public void loop(int command) { loopCommands.add(command); }
+    @Override public void readState(float[] out) { System.arraycopy(fakeState, 0, out, 0, Math.min(out.length, fakeState.length)); }
 }

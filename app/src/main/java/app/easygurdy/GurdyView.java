@@ -54,9 +54,23 @@ final class GurdyView extends View {
     private static final String[] B_CAPTIONS = {"SOUND", "KEY", "SCALE", "KEYBOARD", "CHORDS", "BUZZ AT",
             "CRANK", ""};
     /** Instrument voices, in the order of kPresets in gurdy_presets.h (checked by a unit test). */
-    static final String[] SOUND_NAMES = {"Gurdy", "Electric", "Pipes", "Organ", "Nyckel", "Synth", "Choir"};
+    static final String[] SOUND_NAMES = {"Gurdy", "Electric", "Pipes", "Organ", "Nyckel", "Synth", "Choir",
+            "Sitar", "Accordion", "Glass", "Throat"};
     /** Which voices have the trompette's buzzing bridge (preset buzz > 0). */
-    static final boolean[] SOUND_BUZZES = {true, true, false, false, false, true, false};
+    static final boolean[] SOUND_BUZZES = {true, true, false, false, false, true, false,
+            false, false, false, false};
+    static final String[] SPACE_NAMES = {"Voice", "Dry", "Room", "Hall", "Cathedral"};
+    /** Harmonic drawbars: sub-octave, then the 2nd..8th harmonics, named by their interval. */
+    static final String[] HARM_LABELS = {"½", "2", "3", "4", "5", "6", "7", "8"};
+    static final String[] HARM_NAMES = {"sub", "octave", "12th", "2 oct", "17th", "19th", "♭21st", "3 oct"};
+    static final String[] RECIPE_NAMES = {"Pure", "Octaves", "Fifths", "Bright", "Bell"};
+    static final float[][] RECIPES = {
+            {0, 0, 0, 0, 0, 0, 0, 0},
+            {0.3f, 0.8f, 0, 0.6f, 0, 0, 0, 0.4f},
+            {0.4f, 0, 0.8f, 0, 0, 0.5f, 0, 0},
+            {0, 0.5f, 0.5f, 0.5f, 0.4f, 0.35f, 0.3f, 0.3f},
+            {0, 0.3f, 0.7f, 0, 0.6f, 0, 0.5f, 0},
+    };
     private static final String[] DOG_NAMES = {"Easy", "Med", "Hard"};
     private static final float[] DOG_THRESH = {1.15f, 1.45f, 1.8f};
     private static final String[] CRANK_NAMES = {"Hand", "Flywheel", "Auto"};
@@ -85,7 +99,23 @@ final class GurdyView extends View {
     // ---- settings ----
     private int keyIdx, modeIdx, chordIdx, dogIdx, layoutIdx, crankMode, soundIdx;
     private boolean glide, droneOn, moucheOn, trompOn, swapHands;
-    private boolean showHelp, showSettings;
+    private boolean showHelp, showSettings, showSound;
+    private int spaceIdx;
+    private final float[] harm = new float[8];
+
+    // ---- sound panel ----
+    private final RectF soundPanel = new RectF();
+    private final RectF[] voiceTiles = new RectF[12];   // 11 voices + Done
+    private final RectF[] drawbars = new RectF[8];
+    private final RectF[] recipeChips = new RectF[5];
+    private final RectF[] spaceChips = new RectF[5];
+    private final RectF voiceTitle = new RectF(), harmTitle = new RectF(), spaceTitle = new RectF();
+    private int drawbarPointer = -1, drawbarIdx = -1;
+
+    // ---- looper strip (above the wheel) ----
+    private final RectF loopBar = new RectF();
+    private final RectF[] loopButtons = new RectF[4];
+    private long clearArmedUntil;
 
     // ---- layout (screen coords) ----
     private int w, h;
@@ -114,7 +144,7 @@ final class GurdyView extends View {
 
     private boolean running;
     private final long startNanos = System.nanoTime();
-    private final float[] state = new float[4];
+    private final float[] state = new float[Instrument.STATE_SIZE];
 
     // ---- drawing objects ----
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -139,6 +169,8 @@ final class GurdyView extends View {
         layoutIdx = prefs.getInt("layout", LAYOUT_THUMB);
         crankMode = prefs.getInt("crank", Instrument.CRANK_HAND);
         soundIdx = Math.max(0, Math.min(SOUND_NAMES.length - 1, prefs.getInt("sound", 0)));
+        spaceIdx = Math.max(0, Math.min(SPACE_NAMES.length - 1, prefs.getInt("space", 0)));
+        for (int i = 0; i < harm.length; i++) harm[i] = prefs.getFloat("harm" + i, 0f);
         glide = prefs.getBoolean("glide", false);
         droneOn = prefs.getBoolean("drone", true);
         moucheOn = prefs.getBoolean("mouche", true);
@@ -147,6 +179,8 @@ final class GurdyView extends View {
         showHelp = !prefs.getBoolean("helpSeen2", false);
         for (int i = 0; i < NB; i++) buttons[i] = new RectF();
         for (int i = 0; i < NS; i++) tiles[i] = new RectF();
+        for (RectF[] arr : new RectF[][]{voiceTiles, drawbars, recipeChips, spaceChips, loopButtons})
+            for (int i = 0; i < arr.length; i++) arr[i] = new RectF();
         for (int i = 0; i < MAXP; i++) role[i] = R_NONE;
         stroke.setStyle(Paint.Style.STROKE);
         text.setTypeface(Typeface.create("sans-serif-condensed", Typeface.BOLD));
@@ -171,9 +205,21 @@ final class GurdyView extends View {
     }
 
     void setOverlaysForTest(boolean help, boolean settings) {
+        setOverlaysForTest(help, settings, false);
+    }
+
+    void setOverlaysForTest(boolean help, boolean settings, boolean sound) {
         showHelp = help;
         showSettings = settings;
+        showSound = sound;
     }
+
+    RectF voiceTileForTest(int i) { return voiceTiles[i]; }
+    RectF drawbarForTest(int i) { return drawbars[i]; }
+    RectF recipeForTest(int i) { return recipeChips[i]; }
+    RectF spaceChipForTest(int i) { return spaceChips[i]; }
+    RectF loopButtonForTest(int i) { return loopButtons[i]; }
+    boolean soundPanelOpenForTest() { return showSound; }
 
     float[] soundButtonForTest() {
         return new float[]{buttons[B_SOUND].centerX(), buttons[B_SOUND].centerY()};
@@ -203,10 +249,13 @@ final class GurdyView extends View {
 
     private void save() {
         prefs.edit().putInt("key", keyIdx).putInt("mode", modeIdx).putInt("chord", chordIdx)
-                .putInt("dog", dogIdx).putInt("layout", layoutIdx).putInt("crank", crankMode).putInt("sound", soundIdx)
+                .putInt("dog", dogIdx).putInt("layout", layoutIdx).putInt("crank", crankMode).putInt("sound", soundIdx).putInt("space", spaceIdx)
                 .putBoolean("glide", glide).putBoolean("drone", droneOn).putBoolean("mouche", moucheOn)
                 .putBoolean("tromp", trompOn).putBoolean("swap", swapHands)
                 .putBoolean("helpSeen2", !showHelp).apply();
+        SharedPreferences.Editor he = prefs.edit();
+        for (int k = 0; k < harm.length; k++) he.putFloat("harm" + k, harm[k]);
+        he.apply();
     }
 
     private int root() {
@@ -223,6 +272,8 @@ final class GurdyView extends View {
         inst.setDrones(Music.hz(r - 24), Music.hz(r - 12), Music.hz(r - 5));
         inst.setOptions(droneOn, moucheOn, trompOn, glide, crankMode, DOG_THRESH[dogIdx]);
         inst.setSound(soundIdx);
+        inst.setSpace(spaceIdx);
+        inst.setHarmonics(harm);
         for (int i = 0; i < MAXP; i++) if (role[i] >= 0) role[i] = R_NONE;
         if (wheelPointer >= 0) {
             wheelPointer = -1;
@@ -277,6 +328,14 @@ final class GurdyView extends View {
         float kbRight = w - wheelW - pad;
         keyRegion.set(pad, top, kbRight, h - pad);
         wheelArea.set(kbRight + pad, top, w - pad, h - pad);
+        // looper strip on top of the wheel area
+        float loopH = Math.max(46 * dp, h * 0.11f);
+        loopBar.set(wheelArea.left, wheelArea.top, wheelArea.right, wheelArea.top + loopH);
+        float lbw = loopBar.width() / 4;
+        for (int i = 0; i < 4; i++)
+            loopButtons[i].set(loopBar.left + i * lbw + pad / 2, loopBar.top, loopBar.left + (i + 1) * lbw - pad / 2,
+                    loopBar.bottom - 7 * dp);
+        wheelArea.top = loopBar.bottom + pad;
         wheelR = Math.min(wheelArea.width(), wheelArea.height()) * 0.43f;
         // sit the wheel low, where a right thumb rests
         wheelCx = wheelArea.centerX();
@@ -291,7 +350,11 @@ final class GurdyView extends View {
             default: layoutRows(layoutIdx == LAYOUT_PIANO); break;
         }
 
+        layoutSoundPanel(pad, barH);
+
         // mirror to screen space
+        mirrorRect(loopBar);
+        for (RectF r : loopButtons) mirrorRect(r);
         mirrorRect(keyRegion);
         mirrorRect(wheelArea);
         mirrorRect(stringArea);
@@ -312,6 +375,41 @@ final class GurdyView extends View {
         pivotX = sx(pivotX);
         boxShader = null;
         wheelShader = null;
+    }
+
+    private void layoutSoundPanel(float pad, float barH) {
+        soundPanel.set(w * 0.025f, h * 0.05f, w * 0.975f, h * 0.95f);
+        RectF p = soundPanel;
+        float titleH = Math.max(26 * dp, p.height() * 0.08f);
+        float split = p.left + p.width() * 0.5f;
+        // left: voices (4 x 3, last cell = Done), then SPACE
+        float spaceH = Math.max(44 * dp, p.height() * 0.15f);
+        voiceTitle.set(p.left + pad * 2, p.top + pad, split - pad, p.top + pad + titleH);
+        float gTop = voiceTitle.bottom, gBottom = p.bottom - spaceH - titleH - pad * 2;
+        float cw = (split - pad - (p.left + pad * 2)) / 4, rh = (gBottom - gTop) / 3;
+        for (int i = 0; i < 12; i++) {
+            int c = i % 4, r = i / 4;
+            float l = p.left + pad * 2 + c * cw, t = gTop + r * rh;
+            voiceTiles[i].set(l + pad / 2, t + pad / 2, l + cw - pad / 2, t + rh - pad / 2);
+        }
+        spaceTitle.set(voiceTitle.left, gBottom + pad, split - pad, gBottom + pad + titleH);
+        float sw = (split - pad - voiceTitle.left) / 5;
+        for (int i = 0; i < 5; i++)
+            spaceChips[i].set(voiceTitle.left + i * sw + pad / 2, spaceTitle.bottom, voiceTitle.left + (i + 1) * sw - pad / 2,
+                    p.bottom - pad * 2);
+        // right: harmonic drawbars, then recipes
+        harmTitle.set(split + pad * 2, p.top + pad, p.right - pad * 2, p.top + pad + titleH);
+        float chipsH = spaceH;
+        float bTop = harmTitle.bottom + titleH * 0.9f, bBottom = p.bottom - chipsH - titleH * 1.1f - pad * 2;
+        float bw = (harmTitle.width()) / 8;
+        for (int i = 0; i < 8; i++) {
+            float cx = harmTitle.left + (i + 0.5f) * bw;
+            drawbars[i].set(cx - bw * 0.3f, bTop, cx + bw * 0.3f, bBottom);
+        }
+        float rw = harmTitle.width() / 5;
+        for (int i = 0; i < 5; i++)
+            recipeChips[i].set(harmTitle.left + i * rw + pad / 2, p.bottom - chipsH - pad * 2,
+                    harmTitle.left + (i + 1) * rw - pad / 2, p.bottom - pad * 2);
     }
 
     private float stringStripHeight(RectF region) {
@@ -498,6 +596,10 @@ final class GurdyView extends View {
             }
             return true;
         }
+        if (showSound) {
+            soundTouch(e);
+            return true;
+        }
         if (showSettings) {
             if (action == MotionEvent.ACTION_UP) {
                 int t = hitIndex(tiles, e.getX(), e.getY());
@@ -529,10 +631,111 @@ final class GurdyView extends View {
         return true;
     }
 
+    private void soundTouch(MotionEvent e) {
+        int action = e.getActionMasked();
+        int idx = e.getActionIndex();
+        int id = e.getPointerId(idx);
+        float x = e.getX(idx), y = e.getY(idx);
+        switch (action) {
+            case MotionEvent.ACTION_DOWN:
+            case MotionEvent.ACTION_POINTER_DOWN: {
+                int k = hitDrawbar(x, y);
+                if (k >= 0 && drawbarPointer < 0) {
+                    drawbarPointer = id;
+                    drawbarIdx = k;
+                    setDrawbar(k, y);
+                }
+                break;
+            }
+            case MotionEvent.ACTION_MOVE:
+                if (drawbarPointer >= 0) {
+                    int pi = e.findPointerIndex(drawbarPointer);
+                    if (pi >= 0) setDrawbar(drawbarIdx, e.getY(pi));
+                }
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_POINTER_UP:
+                if (id == drawbarPointer) {
+                    drawbarPointer = -1;
+                    save();
+                    break;
+                }
+                int v = hitIndex(voiceTiles, x, y);
+                if (v == 11) {
+                    showSound = false;
+                } else if (v >= 0) {
+                    soundIdx = v;
+                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                } else if ((v = hitIndex(recipeChips, x, y)) >= 0) {
+                    System.arraycopy(RECIPES[v], 0, harm, 0, harm.length);
+                } else if ((v = hitIndex(spaceChips, x, y)) >= 0) {
+                    spaceIdx = v;
+                } else if (!soundPanel.contains(x, y)) {
+                    showSound = false;
+                } else {
+                    break;
+                }
+                applySettings();
+                save();
+                break;
+            case MotionEvent.ACTION_CANCEL:
+                drawbarPointer = -1;
+                break;
+        }
+    }
+
+    /** Drawbars are easy to grab: anywhere in their column, a little above and below. */
+    private int hitDrawbar(float x, float y) {
+        for (int i = 0; i < drawbars.length; i++) {
+            RectF r = drawbars[i];
+            float half = r.width() * 0.8f;
+            if (x >= r.centerX() - half && x <= r.centerX() + half && y >= r.top - 20 * dp && y <= r.bottom + 20 * dp)
+                return i;
+        }
+        return -1;
+    }
+
+    private void setDrawbar(int k, float y) {
+        RectF r = drawbars[k];
+        float v = (r.bottom - y) / r.height();
+        v = v < 0.03f ? 0f : Math.min(1f, v);
+        if (v != harm[k]) {
+            harm[k] = v;
+            inst.setHarmonics(harm);
+        }
+    }
+
+    /** Looper buttons act on press, not release, so a loop closes exactly on the beat. */
+    private void pressLoop(int b) {
+        int st = (int) state[4];
+        switch (b) {
+            case 0: inst.loop(Instrument.LOOP_TAP); break;
+            case 1: inst.loop(Instrument.LOOP_PLAY_STOP); break;
+            case 2: inst.loop(Instrument.LOOP_UNDO); break;
+            case 3:
+                if (st == Instrument.LOOP_EMPTY) break;
+                long now = System.nanoTime();
+                if (now < clearArmedUntil) {
+                    inst.loop(Instrument.LOOP_CLEAR);
+                    clearArmedUntil = 0;
+                } else {
+                    clearArmedUntil = now + 2_500_000_000L;  // tap again to confirm
+                }
+                break;
+        }
+        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+    }
+
     private void pointerDown(int id, float x, float y, long t) {
         if (id >= MAXP) return;
         if (hitIndex(buttons, x, y) >= 0) {
             role[id] = R_BUTTON;
+            return;
+        }
+        int lb = hitIndex(loopButtons, x, y);
+        if (lb >= 0) {
+            role[id] = R_IGNORE;
+            pressLoop(lb);
             return;
         }
         if (wheelArea.contains(x, y)) {
@@ -643,7 +846,7 @@ final class GurdyView extends View {
             case B_CHORD: chordIdx = (chordIdx + 1) % Music.CHORD_NAMES.length; break;
             case B_DOG: dogIdx = (dogIdx + 1) % DOG_NAMES.length; break;
             case B_CRANK: crankMode = (crankMode + 1) % CRANK_NAMES.length; break;
-            case B_SOUND: soundIdx = (soundIdx + 1) % SOUND_NAMES.length; break;
+            case B_SOUND: showSound = true; break;
             case B_MORE: showSettings = true; break;
         }
         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
@@ -714,7 +917,9 @@ final class GurdyView extends View {
         drawKeys(c);
         if (!stringArea.isEmpty()) drawStrings(c, t, level, buzz);
         drawWheel(c, speed, angle, buzz);
+        drawLooper(c);
         if (showSettings) drawSettings(c);
+        if (showSound) drawSoundPanel(c);
         if (showHelp) drawHelp(c);
 
         if (running) postInvalidateOnAnimation();
@@ -944,6 +1149,120 @@ final class GurdyView extends View {
         c.drawText(String.format(Locale.US, "%.1f turns/s", speed), cx, Math.min(cy + meterR + 16 * dp, h - 4 * dp), text);
     }
 
+    private static final String[] LOOP_MAIN = {"Record", "Close loop", "Add layer", "Stop layer", "Add layer"};
+    private static final int GREEN = 0xFF6FCF6B;
+
+    private void drawLooper(Canvas c) {
+        int st = (int) state[4];
+        float pos = state[5], secs = state[6];
+        int layers = (int) state[7];
+        boolean has = st != Instrument.LOOP_EMPTY;
+        int mainColor = st == Instrument.LOOP_RECORDING ? RED : st == Instrument.LOOP_OVERDUBBING ? AMBER
+                : st == Instrument.LOOP_PLAYING ? GREEN : 0;
+        drawLoopButton(c, loopButtons[0], "LOOP", LOOP_MAIN[Math.max(0, Math.min(4, st))], mainColor, true);
+        drawLoopButton(c, loopButtons[1], "PLAYBACK", st == Instrument.LOOP_STOPPED || !has ? "Play" : "Stop", 0,
+                has && st != Instrument.LOOP_RECORDING);
+        drawLoopButton(c, loopButtons[2], "LAYER", "Undo", 0, has);
+        boolean armed = System.nanoTime() < clearArmedUntil;
+        drawLoopButton(c, loopButtons[3], "LOOP", armed ? "Sure?" : "Clear", armed ? RED : 0, has);
+
+        // progress strip: where the loop is, how long, how many layers
+        float y = loopBar.bottom - 3 * dp;
+        stroke.setStrokeCap(Paint.Cap.ROUND);
+        stroke.setStrokeWidth(4 * dp);
+        stroke.setColor(0xFF2A1D14);
+        c.drawLine(loopBar.left + 4 * dp, y, loopBar.right - 4 * dp, y, stroke);
+        if (has) {
+            stroke.setColor(mainColor != 0 ? mainColor : MUTED);
+            float x1 = loopBar.left + 4 * dp + (loopBar.width() - 8 * dp) * Math.max(0f, Math.min(1f, pos));
+            c.drawLine(loopBar.left + 4 * dp, y, Math.max(x1, loopBar.left + 5 * dp), y, stroke);
+            text.setTextSize(Math.min(11 * dp, loopBar.height() * 0.22f));
+            text.setColor(MUTED);
+            String info = st == Instrument.LOOP_RECORDING ? String.format(Locale.US, "recording %.1f s", secs)
+                    : String.format(Locale.US, "%.1f s · %d layer%s", secs, layers, layers == 1 ? "" : "s");
+            // in the free top corner of the wheel area, clear of the speed ring
+            boolean leftCorner = !swapHands;
+            text.setTextAlign(leftCorner ? Paint.Align.LEFT : Paint.Align.RIGHT);
+            c.drawText(info, leftCorner ? wheelArea.left + 4 * dp : wheelArea.right - 4 * dp,
+                    wheelArea.top + text.getTextSize() * 1.3f, text);
+            text.setTextAlign(Paint.Align.CENTER);
+        }
+        stroke.setStrokeCap(Paint.Cap.BUTT);
+    }
+
+    private void drawLoopButton(Canvas c, RectF r, String caption, String value, int color, boolean enabled) {
+        fill.setShader(null);
+        fill.setColor(color != 0 ? (color & 0x00FFFFFF) | 0x55000000 : 0xFF241811);
+        c.drawRoundRect(r, 9 * dp, 9 * dp, fill);
+        stroke.setStrokeWidth(1.5f * dp);
+        stroke.setColor(color != 0 ? color : WOOD_DARK);
+        c.drawRoundRect(r, 9 * dp, 9 * dp, stroke);
+        text.setColor(MUTED);
+        text.setTextSize(Math.min(r.height() * 0.24f, r.width() * 0.13f));
+        fitText(caption, r.width() * 0.9f);
+        c.drawText(caption, r.centerX(), r.top + r.height() * 0.37f, text);
+        text.setColor(!enabled ? 0xFF5A4A3A : color != 0 ? color : CREAM);
+        text.setTextSize(Math.min(r.height() * 0.36f, r.width() * 0.2f));
+        fitText(value, r.width() * 0.9f);
+        c.drawText(value, r.centerX(), r.top + r.height() * 0.8f, text);
+    }
+
+    private void drawSoundPanel(Canvas c) {
+        fill.setShader(null);
+        fill.setColor(0xE80C0805);
+        c.drawRect(0, 0, w, h, fill);
+        fill.setColor(0xFF1E140C);
+        c.drawRoundRect(soundPanel, 16 * dp, 16 * dp, fill);
+        stroke.setStrokeWidth(2 * dp);
+        stroke.setColor(WOOD_DARK);
+        c.drawRoundRect(soundPanel, 16 * dp, 16 * dp, stroke);
+
+        drawTitle(c, voiceTitle, "VOICE");
+        for (int i = 0; i < 12; i++) {
+            boolean done = i == 11;
+            String cap = done ? "" : (SOUND_BUZZES[i] ? "buzz" : "");
+            drawPanelButton(c, voiceTiles[i], !done && i == soundIdx, cap, done ? "Done ✓" : SOUND_NAMES[i]);
+        }
+        drawTitle(c, spaceTitle, "SPACE (room around the sound)");
+        for (int i = 0; i < 5; i++) drawPanelButton(c, spaceChips[i], i == spaceIdx, "", SPACE_NAMES[i]);
+
+        drawTitle(c, harmTitle, "HARMONICS added to the melody (drag the bars)");
+        for (int i = 0; i < 8; i++) {
+            RectF r = drawbars[i];
+            fill.setColor(0xFF120C08);
+            c.drawRoundRect(r, r.width() / 2, r.width() / 2, fill);
+            stroke.setStrokeWidth(1.2f * dp);
+            stroke.setColor(WOOD_DARK);
+            c.drawRoundRect(r, r.width() / 2, r.width() / 2, stroke);
+            if (harm[i] > 0) {
+                tmp.set(r.left, r.bottom - Math.max(r.width(), r.height() * harm[i]), r.right, r.bottom);
+                fill.setColor(i == 0 ? WOOD_LIGHT : AMBER);
+                c.drawRoundRect(tmp, r.width() / 2, r.width() / 2, fill);
+            }
+            text.setColor(harm[i] > 0 ? AMBER : CREAM);
+            text.setTextSize(Math.min(18 * dp, r.width() * 0.9f));
+            c.drawText(HARM_LABELS[i], r.centerX(), r.top - 8 * dp, text);
+            text.setColor(MUTED);
+            text.setTextSize(Math.min(11 * dp, r.width() * 0.55f));
+            fitText(HARM_NAMES[i], r.width() * 1.6f);
+            c.drawText(HARM_NAMES[i], r.centerX(), r.bottom + text.getTextSize() * 1.3f, text);
+        }
+        for (int i = 0; i < 5; i++) {
+            boolean match = true;
+            for (int k = 0; k < 8; k++) if (Math.abs(RECIPES[i][k] - harm[k]) > 0.01f) match = false;
+            drawPanelButton(c, recipeChips[i], match, "", RECIPE_NAMES[i]);
+        }
+    }
+
+    private void drawTitle(Canvas c, RectF r, String t) {
+        text.setTextAlign(Paint.Align.LEFT);
+        text.setColor(AMBER);
+        text.setTextSize(Math.min(15 * dp, r.height() * 0.6f));
+        fitText(t, r.width());
+        c.drawText(t, r.left, r.bottom - r.height() * 0.28f, text);
+        text.setTextAlign(Paint.Align.CENTER);
+    }
+
     private void drawSettings(Canvas c) {
         fill.setShader(null);
         fill.setColor(0xDD0C0805);
@@ -976,7 +1295,8 @@ final class GurdyView extends View {
                 "  the next row out continues where the last one ended. Highest key wins.",
                 "SLIDING CHORDS: set CHORDS to Duet/Triad/Fifths and slide along the keys.",
                 "BUZZ: spin faster than the red tick (or tap the wheel in Auto) to buzz.",
-                "SOUND: Gurdy, Electric, Pipes, Organ, Nyckel, Synth or Choir voices.",
+                "SOUND: 11 voices, the room (SPACE), and HARMONICS: drag the bars to add overtones.",
+                "LOOP (above the wheel): Record, then Close loop; Add layer to stack more on top.",
                 "KEYBOARD: Thumb fan, Grid pads, Rows, or Piano (all 12 notes).",
                 "MORE: drones on/off, smooth slides, crank on the left side.",
                 "#Tap anywhere to start",
