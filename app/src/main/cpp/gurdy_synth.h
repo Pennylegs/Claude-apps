@@ -287,13 +287,11 @@ private:
 
 class Synth {
 public:
-    static constexpr int kMaxVoices = 3;
+    static constexpr int kMaxVoices = 8;  // chord voices, or every key held in Many mode
     static constexpr int kHarmonics = 8;
     // harmonic drawbars: sub-octave, then the 2nd..8th harmonics of each melody note
     static constexpr float kHarmonicRatio[kHarmonics] = {0.5f, 2, 3, 4, 5, 6, 7, 8};
     static constexpr int kSpaces = 5;  // Voice (the voice's own), Dry, Room, Hall, Cathedral
-    static constexpr float kLoopSeconds = 32.f;
-
     // ---- controls (written from the UI thread) ----
     std::atomic<float> melodyHz[kMaxVoices];
     std::atomic<int> melodyCount{1};
@@ -310,23 +308,11 @@ public:
 
     // ---- state the UI reads ----
     std::atomic<float> wheelSpeed{0.f}, wheelAngle{0.f}, level{0.f}, buzz{0.f};
-    std::atomic<int> loopState{0}, loopLayers{0};
-    std::atomic<float> loopPosition{0.f}, loopSeconds{0.f};
 
     explicit Synth(float sampleRate) {
         for (auto& m : melodyHz) m.store(392.f);
         for (auto& h : harmonic) h.store(0.f);
         setSampleRate(sampleRate);
-    }
-
-    // Loop commands (Looper::Command) from the UI thread; applied at the next audio block.
-    // Kept in order in a small single-producer/single-consumer queue.
-    void loopCommand(int cmd) {
-        if (cmd < 1 || cmd > 4) return;
-        const int h = cmdHead_.load(std::memory_order_relaxed);
-        if (h - cmdTail_.load(std::memory_order_acquire) >= kCmdQueue) return;  // full: drop
-        cmdQueue_[h % kCmdQueue] = cmd;
-        cmdHead_.store(h + 1, std::memory_order_release);
     }
 
     // Call only while not rendering.
@@ -340,30 +326,33 @@ public:
         chorusW_ = 0;
         const int symLen = int(sr_ / 40.f) + 4;
         for (auto& s : sym_) s.init(symLen);
-        looper_.init(sr_, kLoopSeconds);
         loadPreset(preset.load());
     }
 
     float sampleRate() const { return sr_; }
 
-    // Renders n stereo frames into separate left and right buffers.
+    // Renders n stereo frames into separate left and right buffers, limited to +-0.9.
     void render(float* outL, float* outR, int n, int64_t nowNanos) {
+        renderRaw(outL, outR, n, nowNanos);
+        for (int i = 0; i < n; i++) {
+            outL[i] = std::tanh(outL[i]) * 0.9f;
+            outR[i] = std::tanh(outR[i]) * 0.9f;
+        }
+    }
+
+    // As render(), but before the final limiter, so several gurdies can be mixed (see Band).
+    void renderRaw(float* outL, float* outR, int n, int64_t nowNanos) {
         const int want = preset.load(std::memory_order_relaxed);
         if (want != loaded_) loadPreset(want);
         const Preset& P = kPresets[loaded_];
 
-        {  // loop pedal presses, in the order they happened
-            const int h = cmdHead_.load(std::memory_order_acquire);
-            int t = cmdTail_.load(std::memory_order_relaxed);
-            while (t != h) looper_.command(cmdQueue_[t++ % kCmdQueue]);
-            cmdTail_.store(t, std::memory_order_release);
-        }
-        looper_.finishRestore(48000);
-
         updateWheel(n / sr_, nowNanos, P);
 
         float mel[kMaxVoices];
-        const int count = melodyCount.load(std::memory_order_acquire);
+        const int count = std::max(1, std::min(int(kMaxVoices), melodyCount.load(std::memory_order_acquire)));
+        // many notes at once: keep the total about as loud as a three-note chord
+        const float weightSum = 1.f + 0.6f * (count - 1);
+        const float voiceNorm = weightSum > 2.2f ? std::sqrt(2.2f / weightSum) : 1.f;
         for (int v = 0; v < kMaxVoices; v++) mel[v] = melodyHz[v].load(std::memory_order_relaxed);
 
         // key click when the melody note changes (a tangent hitting the string)
@@ -439,7 +428,7 @@ public:
                     if (mHz_[v] <= 0.f) mHz_[v] = mel[v];
                     else mHz_[v] += (mel[v] - mHz_[v]) * glideCoef;
                 }
-                const float gT = active ? (v == 0 ? 1.f : 0.6f) : 0.f;
+                const float gT = active ? (v == 0 ? 1.f : 0.6f) * voiceNorm : 0.f;
                 mGain_[v] += (gT - mGain_[v]) * gateSmooth;
                 if (mGain_[v] < 1e-4f && !active) continue;
                 const double f = mHz_[v] * pm / sr_;
@@ -567,17 +556,11 @@ public:
             const float dl = L - dcXL_ + 0.995f * dcYL_, dr = R - dcXR_ + 0.995f * dcYR_;  // DC blockers
             dcXL_ = L; dcYL_ = dl;
             dcXR_ = R; dcYR_ = dr;
-            float pl = dl * P.outGain * 1.1f, pr = dr * P.outGain * 1.1f;
-            looper_.process(pl, pr);  // add the loop, record/overdub
-            outL[i] = std::tanh(pl) * 0.9f;
-            outR[i] = std::tanh(pr) * 0.9f;
+            outL[i] = dl * P.outGain * 1.1f;
+            outR[i] = dr * P.outGain * 1.1f;
         }
         level.store(lvl_, std::memory_order_relaxed);
         buzz.store(P.buzz > 0 ? bzMax : 0.f, std::memory_order_relaxed);
-        loopState.store(looper_.state(), std::memory_order_relaxed);
-        loopLayers.store(looper_.layers(), std::memory_order_relaxed);
-        loopPosition.store(looper_.position(), std::memory_order_relaxed);
-        loopSeconds.store(looper_.lengthSamples() / sr_, std::memory_order_relaxed);
     }
 
 private:
@@ -603,10 +586,6 @@ private:
     Reverb reverbL_, reverbR_;
     std::vector<float> delayL_, delayR_, chorus_;
     int delayW_ = 0, chorusW_ = 0;
-    Looper looper_;
-    static constexpr int kCmdQueue = 16;
-    int cmdQueue_[kCmdQueue] = {};
-    std::atomic<int> cmdHead_{0}, cmdTail_{0};
 
     static inline float tap(const std::vector<float>& b, int w, int n, float delay) {
         float rp = float(w) - delay;
@@ -666,6 +645,101 @@ private:
 
         wheelSpeed.store(speed_, std::memory_order_relaxed);
         wheelAngle.store(float(angle_), std::memory_order_relaxed);
+    }
+};
+
+// Two gurdies side by side, and one looper that records whatever both of them play.
+// Gurdy 0 always plays; gurdy 1 joins when duo is on. In duo they're spread apart in stereo,
+// gurdy 0 to the left and gurdy 1 to the right, like two players next to each other.
+class Band {
+public:
+    static constexpr int kGurdies = 2;
+    static constexpr float kLoopSeconds = 32.f;
+
+    Synth gurdy[kGurdies] = {Synth(48000.f), Synth(48000.f)};
+    std::atomic<bool> duo{false};
+
+    // ---- state the UI reads ----
+    std::atomic<int> loopState{0}, loopLayers{0};
+    std::atomic<float> loopPosition{0.f}, loopSeconds{0.f};
+
+    explicit Band(float sampleRate) { setSampleRate(sampleRate); }
+
+    // Call only while not rendering.
+    void setSampleRate(float sampleRate) {
+        sr_ = sampleRate;
+        for (auto& g : gurdy) g.setSampleRate(sampleRate);
+        looper_.init(sr_, kLoopSeconds);
+    }
+
+    float sampleRate() const { return sr_; }
+
+    // Loop commands (Looper::Command) from the UI thread; applied at the next audio block.
+    // Kept in order in a small single-producer/single-consumer queue.
+    void loopCommand(int cmd) {
+        if (cmd < 1 || cmd > 4) return;
+        const int h = cmdHead_.load(std::memory_order_relaxed);
+        if (h - cmdTail_.load(std::memory_order_acquire) >= kCmdQueue) return;  // full: drop
+        cmdQueue_[h % kCmdQueue] = cmd;
+        cmdHead_.store(h + 1, std::memory_order_release);
+    }
+
+    void render(float* outL, float* outR, int n, int64_t nowNanos) {
+        for (int done = 0; done < n;) {
+            const int m = std::min(n - done, kChunk);
+            renderChunk(outL + done, outR + done, m, nowNanos);
+            done += m;
+        }
+    }
+
+private:
+    static constexpr int kChunk = 512;
+    float sr_ = 48000.f;
+    Looper looper_;
+    float bL_[kChunk] = {}, bR_[kChunk] = {};
+    float spread_ = 0.f, gainA_ = 1.f;
+    int bTailSamples_ = 0;  // keeps gurdy 1 sounding briefly after duo is turned off (reverb tail)
+    static constexpr int kCmdQueue = 16;
+    int cmdQueue_[kCmdQueue] = {};
+    std::atomic<int> cmdHead_{0}, cmdTail_{0};
+
+    void renderChunk(float* outL, float* outR, int n, int64_t nowNanos) {
+        {  // loop pedal presses, in the order they happened
+            const int h = cmdHead_.load(std::memory_order_acquire);
+            int t = cmdTail_.load(std::memory_order_relaxed);
+            while (t != h) looper_.command(cmdQueue_[t++ % kCmdQueue]);
+            cmdTail_.store(t, std::memory_order_release);
+        }
+        looper_.finishRestore(48000);
+
+        const bool isDuo = duo.load(std::memory_order_relaxed);
+        if (isDuo) bTailSamples_ = int(sr_ * 3.f);
+        else bTailSamples_ = std::max(0, bTailSamples_ - n);
+        const bool playB = isDuo || bTailSamples_ > 0;
+
+        gurdy[0].renderRaw(outL, outR, n, nowNanos);
+        if (playB) gurdy[1].renderRaw(bL_, bR_, n, nowNanos);
+
+        // two instruments together: each a bit quieter, and placed apart
+        const float spreadT = isDuo ? 0.3f : 0.f, gainT = isDuo ? 0.8f : 1.f;
+        const float k = 1.f - std::exp(-1.f / (0.05f * sr_));
+        for (int i = 0; i < n; i++) {
+            spread_ += (spreadT - spread_) * k;
+            gainA_ += (gainT - gainA_) * k;
+            const float aL = outL[i], aR = outR[i];
+            float L = (aL + spread_ * aR) * gainA_, R = (1.f - spread_) * aR * gainA_;
+            if (playB) {
+                L += (1.f - spread_) * bL_[i] * gainA_;
+                R += (bR_[i] + spread_ * bL_[i]) * gainA_;
+            }
+            looper_.process(L, R);  // add the loop, record/overdub
+            outL[i] = std::tanh(L) * 0.9f;
+            outR[i] = std::tanh(R) * 0.9f;
+        }
+        loopState.store(looper_.state(), std::memory_order_relaxed);
+        loopLayers.store(looper_.layers(), std::memory_order_relaxed);
+        loopPosition.store(looper_.position(), std::memory_order_relaxed);
+        loopSeconds.store(looper_.lengthSamples() / sr_, std::memory_order_relaxed);
     }
 };
 

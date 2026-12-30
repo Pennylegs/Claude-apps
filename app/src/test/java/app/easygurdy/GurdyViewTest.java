@@ -148,7 +148,7 @@ public class GurdyViewTest {
         shot("sound_panel");
         tap(view.voiceTileForTest(11));              // Done
         assertTrue(!view.soundPanelOpenForTest());
-        view.setLayoutForTest(GurdyView.LAYOUT_THUMB, true, 0);        view.setLayoutForTest(GurdyView.LAYOUT_THUMB, true, 0);
+        view.setLayoutForTest(GurdyView.LAYOUT_THUMB, true, 0);
         shot("layout_thumb_lefthanded");
         view.setOverlaysForTest(false, true);
         shot("overlay_more");
@@ -207,5 +207,131 @@ public class GurdyViewTest {
         assertEquals(1.0f, inst.fingerSpeed, 0.08f);
         touch(MotionEvent.ACTION_UP, 0, wh[0], wh[1], t + 16);
         assertTrue(!inst.touching);
+    }
+
+    /** Two fingers down at once (pointer ids 0 and 1), then lift the second. */
+    private MotionEvent multi(int action, float[][] pts, long t) {
+        int n = pts.length;
+        MotionEvent.PointerProperties[] pp = new MotionEvent.PointerProperties[n];
+        MotionEvent.PointerCoords[] pc = new MotionEvent.PointerCoords[n];
+        for (int i = 0; i < n; i++) {
+            pp[i] = new MotionEvent.PointerProperties();
+            pp[i].id = i;
+            pp[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
+            pc[i] = new MotionEvent.PointerCoords();
+            pc[i].x = pts[i][0];
+            pc[i].y = pts[i][1];
+        }
+        return MotionEvent.obtain(t0, t, action, n, pp, pc, 0, 0, 1, 1, 0, 0, 0, 0);
+    }
+
+    private void send(MotionEvent e) {
+        view.onTouchEvent(e);
+        e.recycle();
+    }
+
+    private void more(int tile) {
+        view.setOverlaysForTest(false, true);
+        tap(view.tileForTest(tile));
+        view.setOverlaysForTest(false, false);
+    }
+
+    /** NOTES AT ONCE: One plays only the highest key; Many plays every key held. */
+    @Test
+    public void holdingSeveralKeys() {
+        view.setLayoutForTest(GurdyView.LAYOUT_GRID, false, 0);
+        float[] a = view.keyPointForTest(0), b = view.keyPointForTest(4);
+        int lo = view.keyNoteForTest(0), hi = view.keyNoteForTest(4);
+        send(multi(MotionEvent.ACTION_DOWN, new float[][]{a}, t0));
+        send(multi(MotionEvent.ACTION_POINTER_DOWN | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), new float[][]{a, b}, t0 + 20));
+        assertEquals(1, inst.melody.length);                           // One: highest wins
+        assertEquals(Music.hz(hi), inst.melody[0], 0.01f);
+        send(multi(MotionEvent.ACTION_POINTER_UP | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), new float[][]{a, b}, t0 + 40));
+        send(multi(MotionEvent.ACTION_UP, new float[][]{a}, t0 + 60));
+
+        more(GurdyView.S_NOTES);                                       // Many
+        float[] c = view.keyPointForTest(9);
+        int top = view.keyNoteForTest(9);
+        send(multi(MotionEvent.ACTION_DOWN, new float[][]{a}, t0));
+        send(multi(MotionEvent.ACTION_POINTER_DOWN | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), new float[][]{a, b}, t0 + 20));
+        send(multi(MotionEvent.ACTION_POINTER_DOWN | (2 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), new float[][]{a, b, c}, t0 + 40));
+        assertEquals(3, inst.melody.length);
+        assertEquals(Music.hz(top), inst.melody[0], 0.01f);
+        assertEquals(Music.hz(hi), inst.melody[1], 0.01f);
+        assertEquals(Music.hz(lo), inst.melody[2], 0.01f);
+        send(multi(MotionEvent.ACTION_POINTER_UP | (2 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), new float[][]{a, b, c}, t0 + 60));
+        assertEquals(2, inst.melody.length);                           // let go of one: the others keep sounding
+    }
+
+    /** OCTAVE: "2 lower" plays every key two octaves down (a quarter of the frequency). */
+    @Test
+    public void octaveGoesLower() {
+        view.setLayoutForTest(GurdyView.LAYOUT_GRID, false, 0);
+        float[] p = view.keyPointForTest(3);
+        int note = view.keyNoteForTest(3);
+        view.setOverlaysForTest(false, false, true);
+        tap(view.octaveChipForTest(0));                                // 2 lower
+        tap(view.voiceTileForTest(11));                                // Done
+        touch(MotionEvent.ACTION_DOWN, 0, p[0], p[1], t0);
+        assertEquals(Music.hz(note) / 4, inst.melody[0], 0.01f);
+        touch(MotionEvent.ACTION_UP, 0, p[0], p[1], t0 + 20);
+        assertEquals(Music.hz(Music.KEY_ROOTS[0]) / 4, inst.melody[0], 0.01f);  // open string too
+    }
+
+    /** SECOND GURDY: two complete instruments; each one's keys and wheel drive only that gurdy. */
+    @Test
+    public void twoGurdiesPlayTogether() throws Exception {
+        for (int l = 0; l < 4; l++) {
+            view.setLayoutForTest(l, false, 0);
+            if (!view.duoForTest()) more(GurdyView.S_DUO);
+            assertTrue(inst.duo);
+            int n = view.keyCountForTest();
+            assertEquals("layout " + l, l == GurdyView.LAYOUT_PIANO ? 50 : 30, n);  // 15 keys each (Piano: 25)
+            int k0 = -1, k1 = -1;
+            for (int i = 0; i < n; i++) {
+                if (view.keyGurdyForTest(i) == 0 && view.keyNoteForTest(i) == Music.KEY_ROOTS[0] + 7) k0 = i;
+                if (view.keyGurdyForTest(i) == 1 && view.keyNoteForTest(i) == Music.KEY_ROOTS[0] + 12) k1 = i;
+            }
+            float[] a = view.keyPointForTest(k0), b = view.keyPointForTest(k1);
+            send(multi(MotionEvent.ACTION_DOWN, new float[][]{a}, t0));
+            send(multi(MotionEvent.ACTION_POINTER_DOWN | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), new float[][]{a, b}, t0 + 20));
+            assertEquals(Music.hz(Music.KEY_ROOTS[0] + 7), inst.melodies[0][0], 0.01f);
+            assertEquals(Music.hz(Music.KEY_ROOTS[0] + 12), inst.melodies[1][0], 0.01f);
+            if (l == 0) shot("duo_thumb");
+            if (l == 1) shot("duo_grid");
+            send(multi(MotionEvent.ACTION_POINTER_UP | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), new float[][]{a, b}, t0 + 40));
+            send(multi(MotionEvent.ACTION_UP, new float[][]{a}, t0 + 60));
+        }
+        // each wheel cranks its own gurdy
+        for (int g = 0; g < 2; g++) {
+            float[] wh = view.wheelForTest(g);
+            touch(MotionEvent.ACTION_DOWN, 0, wh[0] + wh[2] * 0.6f, wh[1], t0);
+            assertTrue(inst.touchingG[g]);
+            assertTrue(!inst.touchingG[1 - g]);
+            touch(MotionEvent.ACTION_UP, 0, wh[0] + wh[2] * 0.6f, wh[1], t0 + 30);
+        }
+        // tapping gurdy 2's name opens its sound panel; voice and harmonics go to gurdy 2 only
+        tap(view.labelForTest(1));
+        assertTrue(view.soundPanelOpenForTest());
+        tap(view.voiceTileForTest(6));                                 // Choir
+        tap(view.recipeForTest(1));                                    // Octaves
+        tap(view.octaveChipForTest(1));                                // 1 lower
+        assertEquals(6, inst.sounds[1]);
+        assertEquals(0, inst.sounds[0]);
+        assertEquals(0.8f, inst.harmonicsG[1][1], 1e-6f);
+        assertEquals(0f, inst.harmonicsG[0][1], 1e-6f);
+        assertEquals(Music.hz(Music.KEY_ROOTS[0]) / 2, inst.melodies[1][0], 0.01f);
+        shot("duo_sound_panel");
+        tap(view.gurdyTabForTest(0));
+        tap(view.voiceTileForTest(1));                                 // Electric on gurdy 1
+        assertEquals(1, inst.sounds[0]);
+        tap(view.voiceTileForTest(11));
+        view.setLayoutForTest(GurdyView.LAYOUT_THUMB, true, 0);
+        shot("duo_thumb_lefthanded");
+        // the second gurdy has no drones of its own; turning duo off silences it
+        assertTrue(!inst.droneOnG[1]);
+        more(GurdyView.S_DUO);
+        assertTrue(!inst.duo);
+        assertEquals(15, view.keyCountForTest());
     }
 }

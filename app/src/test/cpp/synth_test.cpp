@@ -250,10 +250,11 @@ int main(int argc, char** argv) {
 
     // ---- looper: record, play back, overdub, undo, stop, clear ----
     {
-        Synth lp(sr);
+        gurdy::Band band(sr);
+        Synth& lp = band.gurdy[0];
         lp.crankMode = gurdy::kAuto;  // keeps sounding on its own
         lp.space = 1;
-        auto runSec = [&](Synth& s, float sec, double* energy) {
+        auto runSec = [&](gurdy::Band& s, float sec, double* energy) {
             double e = 0;
             for (int b = 0; b < int(sec * sr / block); b++) {
                 s.render(gL.data(), gR.data(), block, 0);
@@ -262,43 +263,112 @@ int main(int argc, char** argv) {
             if (energy) *energy = e / (sec * sr);
         };
         using L = gurdy::Looper;
-        runSec(lp, 0.5f, nullptr);
-        lp.loopCommand(L::kTap);  // start recording
-        runSec(lp, 1.0f, nullptr);
-        CHECK(lp.loopState == L::kRecording, "not recording");
-        lp.loopCommand(L::kTap);  // close the loop
-        runSec(lp, 0.05f, nullptr);
-        CHECK(lp.loopState == L::kPlaying, "not playing after closing loop");
-        CHECK(std::fabs(lp.loopSeconds - 1.0f) < 0.02f, "loop length %.3f s", lp.loopSeconds.load());
+        runSec(band, 0.5f, nullptr);
+        band.loopCommand(L::kTap);  // start recording
+        runSec(band, 1.0f, nullptr);
+        CHECK(band.loopState == L::kRecording, "not recording");
+        band.loopCommand(L::kTap);  // close the loop
+        runSec(band, 0.05f, nullptr);
+        CHECK(band.loopState == L::kPlaying, "not playing after closing loop");
+        CHECK(std::fabs(band.loopSeconds - 1.0f) < 0.02f, "loop length %.3f s", band.loopSeconds.load());
         // silence the live instrument: the loop alone should still sound
         lp.crankMode = gurdy::kHand; lp.touching = false;
         double live0, loopOnly;
-        runSec(lp, 3.0f, nullptr);  // wheel coasts to a stop
-        runSec(lp, 1.0f, &loopOnly);
-        lp.loopCommand(L::kPlayStop);  // stop
-        runSec(lp, 1.0f, &live0);
-        CHECK(lp.loopState == L::kStopped, "not stopped");
+        runSec(band, 3.0f, nullptr);  // wheel coasts to a stop
+        runSec(band, 1.0f, &loopOnly);
+        band.loopCommand(L::kPlayStop);  // stop
+        runSec(band, 1.0f, &live0);
+        CHECK(band.loopState == L::kStopped, "not stopped");
         CHECK(loopOnly > 0.01 && live0 < 1e-6, "loop playback %.4f, stopped %.6f", loopOnly, live0);
-        lp.loopCommand(L::kPlayStop);  // play again
+        band.loopCommand(L::kPlayStop);  // play again
         lp.crankMode = gurdy::kAuto;
-        lp.loopCommand(L::kTap);       // overdub a second layer
-        runSec(lp, 1.0f, nullptr);
-        lp.loopCommand(L::kTap);       // back to playing
+        band.loopCommand(L::kTap);       // overdub a second layer
+        runSec(band, 1.0f, nullptr);
+        band.loopCommand(L::kTap);       // back to playing
         lp.crankMode = gurdy::kHand;
-        runSec(lp, 3.0f, nullptr);
-        double twoLayers; runSec(lp, 1.0f, &twoLayers);
-        CHECK(lp.loopLayers == 2, "layers %d", lp.loopLayers.load());
-        lp.loopCommand(L::kUndo);      // remove the overdub
-        runSec(lp, 1.0f, nullptr);
-        double afterUndo; runSec(lp, 1.0f, &afterUndo);
-        CHECK(lp.loopLayers == 1, "layers after undo %d", lp.loopLayers.load());
+        runSec(band, 3.0f, nullptr);
+        double twoLayers; runSec(band, 1.0f, &twoLayers);
+        CHECK(band.loopLayers == 2, "layers %d", band.loopLayers.load());
+        band.loopCommand(L::kUndo);      // remove the overdub
+        runSec(band, 1.0f, nullptr);
+        double afterUndo; runSec(band, 1.0f, &afterUndo);
+        CHECK(band.loopLayers == 1, "layers after undo %d", band.loopLayers.load());
         CHECK(twoLayers > afterUndo * 1.5 && std::fabs(afterUndo - loopOnly) < loopOnly * 0.25,
               "undo: two layers %.4f, after undo %.4f, original %.4f", twoLayers, afterUndo, loopOnly);
-        lp.loopCommand(L::kClear);
-        double cleared; runSec(lp, 1.0f, &cleared);
-        CHECK(lp.loopState == L::kEmpty && cleared < 1e-6, "clear left %.6f", cleared);
+        band.loopCommand(L::kClear);
+        double cleared; runSec(band, 1.0f, &cleared);
+        CHECK(band.loopState == L::kEmpty && cleared < 1e-6, "clear left %.6f", cleared);
         std::printf("looper: 1.00 s loop, playback %.4f, 2 layers %.4f, undo back to %.4f, clear ok\n",
                     loopOnly, twoLayers, afterUndo);
+    }
+
+    // ---- many notes at once: every held key sounds, and the total stays in range ----
+    {
+        Synth pm(sr);
+        pm.preset = presetIndex("Glass");
+        pm.space = 1; pm.droneOn = false; pm.moucheOn = false; pm.trompOn = false;
+        const float notes[8] = {hz(79), hz(76), hz(74), hz(72), hz(71), hz(67), hz(64), hz(60)};
+        for (int i = 0; i < 8; i++) pm.melodyHz[i] = notes[i];
+        pm.melodyCount = 8;
+        pm.touching = true; pm.crankMode = gurdy::kAuto;
+        std::vector<float> x;
+        float pk = 0;
+        for (int b = 0; b < int(2.0f * sr / block); b++) {
+            renderMid(pm, buf.data(), block, 0);
+            for (float v : buf) { pk = std::max(pk, std::fabs(v)); if (!std::isfinite(v)) bad = true; }
+            if (b * block > sr) x.insert(x.end(), buf.begin(), buf.end());
+        }
+        const int chunk = int(sr * 0.1f);
+        auto energyAt = [&](float f) {
+            double w = 2 * M_PI * f / sr, c = 2 * std::cos(w), e = 0;
+            for (size_t c0 = 0; c0 + chunk <= x.size(); c0 += chunk) {
+                double s1 = 0, s2 = 0;
+                for (int i = 0; i < chunk; i++) { double s0 = x[c0 + i] + c * s1 - s2; s2 = s1; s1 = s0; }
+                e += s1 * s1 + s2 * s2 - c * s1 * s2;
+            }
+            return e;
+        };
+        double off = energyAt(hz(61.5f)), weakest = 1e30;  // a quarter tone between notes
+        for (float f : notes) weakest = std::min(weakest, energyAt(f));
+        std::printf("many notes: 8 held, weakest note %.0fx above the gaps, peak %.2f\n", weakest / (off + 1e-9), pk);
+        CHECK(weakest > off * 10, "a held note is missing (%.1fx)", weakest / (off + 1e-9));
+        CHECK(pk < 0.95f && !bad, "8 notes peak %.3f", pk);
+    }
+
+    // ---- two gurdies: the second joins in duo, sits to the right, and stops when duo ends ----
+    {
+        gurdy::Band duo(sr);
+        for (int g = 0; g < 2; g++) {
+            auto& s = duo.gurdy[g];
+            s.space = 1; s.droneOn = false; s.moucheOn = false; s.trompOn = false;
+            s.crankMode = gurdy::kAuto;
+            s.touching = true;
+        }
+        duo.gurdy[0].crankMode = gurdy::kHand;  // gurdy 0 silent: only gurdy 1 can be heard
+        duo.gurdy[0].touching = false;
+        duo.gurdy[1].preset = presetIndex("Organ");
+        auto measure = [&](float sec, double& l, double& r) {
+            l = r = 0;
+            for (int b = 0; b < int(sec * sr / block); b++) {
+                duo.render(gL.data(), gR.data(), block, 0);
+                for (int i = 0; i < block; i++) { l += gL[i] * gL[i]; r += gR[i] * gR[i]; }
+            }
+        };
+        double l0, r0, l1, r1, l2, r2;
+        measure(1.0f, l0, r0);                 // duo off: gurdy 1 not heard
+        duo.duo = true;
+        measure(0.5f, l1, r1);
+        measure(1.0f, l1, r1);                 // duo on
+        duo.duo = false;
+        duo.gurdy[1].crankMode = gurdy::kHand; duo.gurdy[1].touching = false;
+        measure(4.0f, l2, r2);
+        measure(0.5f, l2, r2);                 // after the tail
+        std::printf("duo: second gurdy off %.4f, on %.2f (right/left %.1f), after %.5f\n",
+                    l0 + r0, l1 + r1, r1 / (l1 + 1e-9), l2 + r2);
+        CHECK(l0 + r0 < 1e-6, "gurdy 1 heard without duo");
+        CHECK(l1 + r1 > 100, "gurdy 1 silent in duo");
+        CHECK(r1 > l1 * 1.5, "gurdy 1 not placed to the right");
+        CHECK(l2 + r2 < 1e-4, "gurdy 1 still sounding after duo");
     }
 
     if (argc > 2) {  // a tour of every voice: crank up, a tune with chords, a few coups, let go
@@ -327,7 +397,8 @@ int main(int argc, char** argv) {
         // finale: a loop built in layers. Gurdy drone and tune, then Glass with bell harmonics
         // in a cathedral on top, then Throat climbing its overtones over both.
         {
-            Synth v(sr);
+            gurdy::Band band(sr);
+            Synth& v = band.gurdy[0];
             v.space = 4;
             int64_t tt = 0;
             const float loopLen = 3.75f;  // 12 notes at 3.2 per second
@@ -342,25 +413,25 @@ int main(int argc, char** argv) {
                     if (presetIdx == presetIndex("Throat")) m = 55;
                     v.melodyHz[0] = hz(m);
                     v.melodyCount = 1;
-                    v.render(gL.data(), gR.data(), block, tt);
+                    band.render(gL.data(), gR.data(), block, tt);
                     tt += blockNs;
                     for (int i = 0; i < block; i++) { tour.push_back(gL[i]); tour.push_back(gR[i]); }
                 }
             };
             using L = gurdy::Looper;
             play(0.6f, true, 0, -0.6f);
-            v.loopCommand(L::kTap);
+            band.loopCommand(L::kTap);
             play(loopLen, true, 0, 0);
-            v.loopCommand(L::kTap);  // loop closes; Glass with bell harmonics overdubs
+            band.loopCommand(L::kTap);  // loop closes; Glass with bell harmonics overdubs
             const float bell[8] = {0, 0.3f, 0.7f, 0, 0.6f, 0, 0.5f, 0};
             for (int k = 0; k < 8; k++) v.harmonic[k] = bell[k];
-            v.loopCommand(L::kTap);
+            band.loopCommand(L::kTap);
             play(loopLen, true, presetIndex("Glass"), 0);
-            v.loopCommand(L::kTap);
+            band.loopCommand(L::kTap);
             for (auto& hb : v.harmonic) hb = 0.f;
             play(loopLen, true, presetIndex("Throat"), 0);  // live on top of the loop
             play(loopLen, false, 0, 0);                    // just the loop
-            v.loopCommand(L::kPlayStop);
+            band.loopCommand(L::kPlayStop);
             play(2.0f, false, 0, 0);                       // reverb tail
         }
         FILE* f = std::fopen(argv[2], "wb");

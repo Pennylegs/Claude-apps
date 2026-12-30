@@ -22,6 +22,8 @@ import java.util.Locale;
 /**
  * Whole-screen instrument UI (landscape). Top: control bar. One side: the key box, in one of
  * four layouts. Other side: the crank wheel. "Swap hands" mirrors the two sides.
+ * With the second gurdy on (duo), the screen splits into two complete instruments side by side,
+ * each with its own keys, wheel, voice, octave and harmonics.
  *
  * Key layouts:
  *  THUMB - three curved rows fanned around the bottom corner, where a thumb naturally sweeps
@@ -60,6 +62,9 @@ final class GurdyView extends View {
     static final boolean[] SOUND_BUZZES = {true, true, false, false, false, true, false,
             false, false, false, false};
     static final String[] SPACE_NAMES = {"Voice", "Dry", "Room", "Hall", "Cathedral"};
+    /** Octave shift of the melody keys, from -2 to +1 (index = shift + 2). */
+    static final String[] OCTAVE_NAMES = {"2 lower", "1 lower", "Normal", "1 higher"};
+    static final int OCTAVE_MIN = -2;
     /** Harmonic drawbars: sub-octave, then the 2nd..8th harmonics, named by their interval. */
     static final String[] HARM_LABELS = {"½", "2", "3", "4", "5", "6", "7", "8"};
     static final String[] HARM_NAMES = {"sub", "octave", "12th", "2 oct", "17th", "19th", "♭21st", "3 oct"};
@@ -76,15 +81,19 @@ final class GurdyView extends View {
     private static final String[] CRANK_NAMES = {"Hand", "Flywheel", "Auto"};
 
     // ---- settings panel tiles ----
-    private static final int S_SLIDE = 0, S_DRONE = 1, S_MOUCHE = 2, S_TROMP = 3, S_HANDS = 4, S_HELP = 5, NS = 6;
+    static final int S_SLIDE = 0, S_DRONE = 1, S_MOUCHE = 2, S_TROMP = 3, S_NOTES = 4, S_DUO = 5, S_HANDS = 6,
+            S_HELP = 7, NS = 8;
     private static final String[] S_CAPTIONS = {"SLIDE BETWEEN NOTES", "BOURDON (low drone)",
-            "MOUCHE (mid drone)", "TROMPETTE (buzz string)", "CRANK SIDE", "HOW TO PLAY"};
+            "MOUCHE (mid drone)", "TROMPETTE (buzz string)", "NOTES AT ONCE", "SECOND GURDY", "CRANK SIDE",
+            "HOW TO PLAY"};
 
     // ---- key kinds ----
     private static final int K_COLUMN = 0, K_UPPER = 1, K_PAD = 2, K_ARC = 3;
 
     private static final class Key {
         int midi, kind;
+        int g;                            // which gurdy it belongs to
+        float px, py;                     // ARC: fan pivot, screen coords
         final RectF rect = new RectF();   // screen coords (COLUMN, UPPER, PAD)
         Path path;                        // screen coords (ARC)
         float r0, r1, a0, a1;             // ARC: radii and angles (radians, measured away from the edge)
@@ -97,11 +106,17 @@ final class GurdyView extends View {
     private final float dp, mm;
 
     // ---- settings ----
-    private int keyIdx, modeIdx, chordIdx, dogIdx, layoutIdx, crankMode, soundIdx;
+    private int keyIdx, modeIdx, chordIdx, dogIdx, layoutIdx, crankMode;
     private boolean glide, droneOn, moucheOn, trompOn, swapHands;
+    private boolean duo;      // second gurdy on
+    private boolean poly;     // every held key sounds (otherwise the highest wins)
     private boolean showHelp, showSettings, showSound;
     private int spaceIdx;
-    private final float[] harm = new float[8];
+    // per gurdy
+    private final int[] sound = new int[2];
+    private final int[] octave = new int[2];
+    private final float[][] harm = new float[2][8];
+    private int editG;        // which gurdy the sound panel edits
 
     // ---- sound panel ----
     private final RectF soundPanel = new RectF();
@@ -109,7 +124,10 @@ final class GurdyView extends View {
     private final RectF[] drawbars = new RectF[8];
     private final RectF[] recipeChips = new RectF[5];
     private final RectF[] spaceChips = new RectF[5];
-    private final RectF voiceTitle = new RectF(), harmTitle = new RectF(), spaceTitle = new RectF();
+    private final RectF[] octaveChips = new RectF[4];
+    private final RectF[] gurdyTabs = new RectF[2];
+    private final RectF voiceTitle = new RectF(), harmTitle = new RectF(), spaceTitle = new RectF(),
+            octaveTitle = new RectF();
     private int drawbarPointer = -1, drawbarIdx = -1;
 
     // ---- looper strip (above the wheel) ----
@@ -121,26 +139,34 @@ final class GurdyView extends View {
     private int w, h;
     private final RectF[] buttons = new RectF[NB];
     private final RectF[] tiles = new RectF[NS];
-    private final RectF keyRegion = new RectF();   // everything the key box may use
+    private final RectF keyRegion = new RectF();   // the key box being laid out
+    private final RectF[] keyRegionG = {new RectF(), new RectF()};  // each gurdy's key box
+    private final RectF[] labelRect = {new RectF(), new RectF()};   // duo: name strip above each key box
     private final RectF stringArea = new RectF();  // live string display (may be empty)
-    private final RectF wheelArea = new RectF();
-    private float wheelCx, wheelCy, wheelR;
-    private float pivotX, pivotY;                  // THUMB fan center
+    private final RectF[] wheelArea = {new RectF(), new RectF()};
+    private final float[] wheelCx = new float[2], wheelCy = new float[2], wheelR = new float[2];
+    private float pivotX, pivotY;                  // THUMB fan center (while laying out)
+    private float dividerX = -1;                   // duo: line between the two gurdies
     private final ArrayList<Key> keys = new ArrayList<>();
 
     // ---- touch state (indexed by pointer id) ----
     private static final int MAXP = 16;
-    private static final int R_NONE = -1, R_WHEEL = -2, R_BUTTON = -3, R_IGNORE = -4;
+    private static final int R_NONE = -1, R_BUTTON = -3, R_IGNORE = -4;
+    private static final int[] R_WHEEL = {-2, -5};  // finger on gurdy 0's / gurdy 1's wheel
     private final int[] role = new int[MAXP];
-    private float lastAngle;
-    private long lastTime;
-    private float accAngle;
-    private long accTime;
-    private float fingerSpeed;
-    private long lastMoveNanos;
-    private int wheelPointer = -1;
-    private int currentMelody = Integer.MIN_VALUE;
-    private int currentChordMode = -1;
+    // crank state, per gurdy
+    private final float[] lastAngle = new float[2];
+    private final long[] lastTime = new long[2];
+    private final float[] accAngle = new float[2];
+    private final long[] accTime = new long[2];
+    private final float[] fingerSpeed = new float[2];
+    private final long[] lastMoveNanos = new long[2];
+    private final int[] wheelPointer = {-1, -1};
+    // what each gurdy is playing
+    private final int[] currentMelody = {Integer.MIN_VALUE, Integer.MIN_VALUE};
+    private final int[][] sentNotes = new int[2][];   // last notes sent (before the octave shift)
+    private final int[] sentShift = new int[2];
+    private final int[][] heldNotes = {new int[0], new int[0]};
 
     private boolean running;
     private final long startNanos = System.nanoTime();
@@ -152,7 +178,7 @@ final class GurdyView extends View {
     private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private final RectF tmp = new RectF();
-    private Shader wheelShader, boxShader;
+    private Shader boxShader;
 
     GurdyView(Context ctx, Instrument inst) {
         super(ctx);
@@ -168,9 +194,14 @@ final class GurdyView extends View {
         dogIdx = prefs.getInt("dog", 1);
         layoutIdx = prefs.getInt("layout", LAYOUT_THUMB);
         crankMode = prefs.getInt("crank", Instrument.CRANK_HAND);
-        soundIdx = Math.max(0, Math.min(SOUND_NAMES.length - 1, prefs.getInt("sound", 0)));
         spaceIdx = Math.max(0, Math.min(SPACE_NAMES.length - 1, prefs.getInt("space", 0)));
-        for (int i = 0; i < harm.length; i++) harm[i] = prefs.getFloat("harm" + i, 0f);
+        for (int g = 0; g < 2; g++) {
+            sound[g] = Math.max(0, Math.min(SOUND_NAMES.length - 1, prefs.getInt(g == 0 ? "sound" : "sound1", 0)));
+            octave[g] = Math.max(OCTAVE_MIN, Math.min(OCTAVE_MIN + OCTAVE_NAMES.length - 1, prefs.getInt("oct" + g, 0)));
+            for (int i = 0; i < 8; i++) harm[g][i] = prefs.getFloat((g == 0 ? "harm" : "harmB") + i, 0f);
+        }
+        duo = prefs.getBoolean("duo", false);
+        poly = prefs.getBoolean("poly", false);
         glide = prefs.getBoolean("glide", false);
         droneOn = prefs.getBoolean("drone", true);
         moucheOn = prefs.getBoolean("mouche", true);
@@ -179,7 +210,8 @@ final class GurdyView extends View {
         showHelp = !prefs.getBoolean("helpSeen2", false);
         for (int i = 0; i < NB; i++) buttons[i] = new RectF();
         for (int i = 0; i < NS; i++) tiles[i] = new RectF();
-        for (RectF[] arr : new RectF[][]{voiceTiles, drawbars, recipeChips, spaceChips, loopButtons})
+        for (RectF[] arr : new RectF[][]{voiceTiles, drawbars, recipeChips, spaceChips, loopButtons, octaveChips,
+                gurdyTabs})
             for (int i = 0; i < arr.length; i++) arr[i] = new RectF();
         for (int i = 0; i < MAXP; i++) role[i] = R_NONE;
         stroke.setStyle(Paint.Style.STROKE);
@@ -219,6 +251,12 @@ final class GurdyView extends View {
     RectF recipeForTest(int i) { return recipeChips[i]; }
     RectF spaceChipForTest(int i) { return spaceChips[i]; }
     RectF loopButtonForTest(int i) { return loopButtons[i]; }
+    RectF octaveChipForTest(int i) { return octaveChips[i]; }
+    RectF gurdyTabForTest(int g) { return gurdyTabs[g]; }
+    RectF tileForTest(int i) { return tiles[i]; }
+    RectF labelForTest(int g) { return labelRect[g]; }
+    int keyGurdyForTest(int i) { return keys.get(i).g; }
+    boolean duoForTest() { return duo; }
     boolean soundPanelOpenForTest() { return showSound; }
 
     float[] soundButtonForTest() {
@@ -240,21 +278,32 @@ final class GurdyView extends View {
     }
 
     float[] wheelForTest() {
-        return new float[]{wheelCx, wheelCy, wheelR};
+        return wheelForTest(0);
+    }
+
+    float[] wheelForTest(int g) {
+        return new float[]{wheelCx[g], wheelCy[g], wheelR[g]};
     }
 
     int currentMelodyForTest() {
-        return currentMelody;
+        return currentMelody[0];
+    }
+
+    int currentMelodyForTest(int g) {
+        return currentMelody[g];
     }
 
     private void save() {
         prefs.edit().putInt("key", keyIdx).putInt("mode", modeIdx).putInt("chord", chordIdx)
-                .putInt("dog", dogIdx).putInt("layout", layoutIdx).putInt("crank", crankMode).putInt("sound", soundIdx).putInt("space", spaceIdx)
+                .putInt("dog", dogIdx).putInt("layout", layoutIdx).putInt("crank", crankMode)
+                .putInt("sound", sound[0]).putInt("sound1", sound[1]).putInt("space", spaceIdx)
+                .putInt("oct0", octave[0]).putInt("oct1", octave[1])
+                .putBoolean("duo", duo).putBoolean("poly", poly)
                 .putBoolean("glide", glide).putBoolean("drone", droneOn).putBoolean("mouche", moucheOn)
                 .putBoolean("tromp", trompOn).putBoolean("swap", swapHands)
                 .putBoolean("helpSeen2", !showHelp).apply();
         SharedPreferences.Editor he = prefs.edit();
-        for (int k = 0; k < harm.length; k++) he.putFloat("harm" + k, harm[k]);
+        for (int k = 0; k < 8; k++) he.putFloat("harm" + k, harm[0][k]).putFloat("harmB" + k, harm[1][k]);
         he.apply();
     }
 
@@ -270,18 +319,29 @@ final class GurdyView extends View {
     private void applySettings() {
         int r = root();
         inst.setDrones(Music.hz(r - 24), Music.hz(r - 12), Music.hz(r - 5));
-        inst.setOptions(droneOn, moucheOn, trompOn, glide, crankMode, DOG_THRESH[dogIdx]);
-        inst.setSound(soundIdx);
+        inst.setDuo(duo);
+        inst.setOptions(0, droneOn, moucheOn, trompOn, glide, crankMode, DOG_THRESH[dogIdx]);
+        // the second gurdy plays melody and trompette; one set of drones is plenty.
+        // Off duty it can't be cranked, so it falls silent.
+        inst.setOptions(1, false, false, trompOn, glide, duo ? crankMode : Instrument.CRANK_HAND, DOG_THRESH[dogIdx]);
+        for (int g = 0; g < 2; g++) {
+            inst.setSound(g, sound[g]);
+            inst.setHarmonics(g, harm[g]);
+        }
         inst.setSpace(spaceIdx);
-        inst.setHarmonics(harm);
         for (int i = 0; i < MAXP; i++) if (role[i] >= 0) role[i] = R_NONE;
-        if (wheelPointer >= 0) {
-            wheelPointer = -1;
-            inst.setCrank(false, 0, 0);
+        for (int g = 0; g < 2; g++) {
+            if (wheelPointer[g] >= 0 || (g == 1 && !duo)) {
+                wheelPointer[g] = -1;
+                inst.setCrank(g, false, 0, 0);
+            }
         }
         doLayout();
-        currentMelody = Integer.MIN_VALUE;
-        updateMelody(false);
+        for (int g = 0; g < 2; g++) {
+            currentMelody[g] = Integer.MIN_VALUE;
+            sentNotes[g] = null;
+        }
+        updateMelodies(false);
     }
 
     // ================================================================== layout
@@ -312,42 +372,67 @@ final class GurdyView extends View {
         float bw = (w - pad) / NB;
         for (int i = 0; i < NB; i++) buttons[i].set(pad + i * bw, pad, pad + (i + 1) * bw - pad, barH);
 
-        // settings tiles: 3 x 2
-        float pw = Math.min(w * 0.8f, 640 * dp), ph = Math.min(h * 0.62f, 300 * dp);
+        // settings tiles: 4 x 2
+        float pw = Math.min(w * 0.9f, 800 * dp), ph = Math.min(h * 0.62f, 300 * dp);
         float px = (w - pw) / 2, py = (h - ph) / 2 + barH * 0.3f;
-        float tw = pw / 3, th = ph / 2;
+        float tw = pw / 4, th = ph / 2;
         for (int i = 0; i < NS; i++) {
-            int c = i % 3, rw = i / 3;
+            int c = i % 4, rw = i / 4;
             tiles[i].set(px + c * tw + pad, py + rw * th + pad, px + (c + 1) * tw - pad, py + (rw + 1) * th - pad);
         }
 
-        // logical layout: keys on the left, wheel on the right
+        // logical layout: each gurdy has its keys on the left and its wheel on the right
         float top = barH + pad * 1.5f;
         float bodyH = h - pad - top;
-        float wheelW = Math.min(w * 0.36f, bodyH * 1.05f);
-        float kbRight = w - wheelW - pad;
-        keyRegion.set(pad, top, kbRight, h - pad);
-        wheelArea.set(kbRight + pad, top, w - pad, h - pad);
-        // looper strip on top of the wheel area
-        float loopH = Math.max(46 * dp, h * 0.11f);
-        loopBar.set(wheelArea.left, wheelArea.top, wheelArea.right, wheelArea.top + loopH);
-        float lbw = loopBar.width() / 4;
-        for (int i = 0; i < 4; i++)
-            loopButtons[i].set(loopBar.left + i * lbw + pad / 2, loopBar.top, loopBar.left + (i + 1) * lbw - pad / 2,
-                    loopBar.bottom - 7 * dp);
-        wheelArea.top = loopBar.bottom + pad;
-        wheelR = Math.min(wheelArea.width(), wheelArea.height()) * 0.43f;
-        // sit the wheel low, where a right thumb rests
-        wheelCx = wheelArea.centerX();
-        wheelCy = Math.min(wheelArea.bottom - wheelR * 1.12f, wheelArea.centerY() + wheelR * 0.1f);
-        wheelCy = Math.max(wheelCy, wheelArea.top + wheelR * 1.12f);
-
+        int ng = duo ? 2 : 1;
+        int loopG = ng - 1;  // the loop strip sits above the rightmost wheel
+        float colW = (w - pad) / ng;
+        float labelH = duo ? Math.max(22 * dp, h * 0.055f) : 0;
         keys.clear();
         stringArea.setEmpty();
-        switch (layoutIdx) {
-            case LAYOUT_THUMB: layoutThumb(); break;
-            case LAYOUT_GRID: layoutGrid(); break;
-            default: layoutRows(layoutIdx == LAYOUT_PIANO); break;
+        dividerX = duo ? colW + pad / 2 : -1;
+        for (int g = 0; g < 2; g++) {
+            if (g >= ng) {
+                keyRegionG[g].setEmpty();
+                wheelArea[g].setEmpty();
+                labelRect[g].setEmpty();
+                continue;
+            }
+            float x0 = pad + g * colW, x1 = (g + 1) * colW;
+            float wheelW = duo ? Math.min(colW * 0.46f, bodyH * 1.05f) : Math.min(w * 0.36f, bodyH * 1.05f);
+            float kbRight = x1 - wheelW - pad;
+            labelRect[g].set(x0, top, kbRight, top + labelH);
+            keyRegion.set(x0, top + labelH, kbRight, h - pad);
+            RectF wa = wheelArea[g];
+            wa.set(kbRight + pad, top, x1, h - pad);
+            if (g == loopG) {  // looper strip on top of this wheel area
+                float loopH = Math.max(46 * dp, h * 0.11f);
+                loopBar.set(wa.left, wa.top, wa.right, wa.top + loopH);
+                float lbw = loopBar.width() / 4;
+                for (int i = 0; i < 4; i++)
+                    loopButtons[i].set(loopBar.left + i * lbw + pad / 2, loopBar.top,
+                            loopBar.left + (i + 1) * lbw - pad / 2, loopBar.bottom - 7 * dp);
+                wa.top = loopBar.bottom + pad;
+            }
+            wheelR[g] = Math.min(wa.width(), wa.height()) * 0.43f;
+            // sit the wheel low, where a right thumb rests
+            wheelCx[g] = wa.centerX();
+            float cy = Math.min(wa.bottom - wheelR[g] * 1.12f, wa.centerY() + wheelR[g] * 0.1f);
+            wheelCy[g] = Math.max(cy, wa.top + wheelR[g] * 1.12f);
+
+            int first = keys.size();
+            switch (layoutIdx) {
+                case LAYOUT_THUMB: layoutThumb(!duo); break;
+                case LAYOUT_GRID: layoutGrid(!duo); break;
+                default: layoutRows(layoutIdx == LAYOUT_PIANO, !duo); break;
+            }
+            for (int i = first; i < keys.size(); i++) {
+                Key k = keys.get(i);
+                k.g = g;
+                k.px = pivotX;
+                k.py = pivotY;
+            }
+            keyRegionG[g].set(keyRegion);
         }
 
         layoutSoundPanel(pad, barH);
@@ -355,10 +440,15 @@ final class GurdyView extends View {
         // mirror to screen space
         mirrorRect(loopBar);
         for (RectF r : loopButtons) mirrorRect(r);
-        mirrorRect(keyRegion);
-        mirrorRect(wheelArea);
+        for (int g = 0; g < 2; g++) {
+            if (wheelArea[g].isEmpty()) continue;
+            mirrorRect(keyRegionG[g]);
+            mirrorRect(wheelArea[g]);
+            mirrorRect(labelRect[g]);
+            wheelCx[g] = sx(wheelCx[g]);
+        }
         mirrorRect(stringArea);
-        wheelCx = sx(wheelCx);
+        if (dividerX >= 0) dividerX = sx(dividerX);
         Matrix m = null;
         if (swapHands) {
             m = new Matrix();
@@ -371,36 +461,44 @@ final class GurdyView extends View {
                 mirrorRect(k.rect);
             }
             k.lx = sx(k.lx);
+            k.px = sx(k.px);
         }
-        pivotX = sx(pivotX);
         boxShader = null;
-        wheelShader = null;
     }
 
     private void layoutSoundPanel(float pad, float barH) {
-        soundPanel.set(w * 0.025f, h * 0.05f, w * 0.975f, h * 0.95f);
+        soundPanel.set(w * 0.025f, h * 0.04f, w * 0.975f, h * 0.96f);
         RectF p = soundPanel;
-        float titleH = Math.max(26 * dp, p.height() * 0.08f);
+        float titleH = Math.max(24 * dp, p.height() * 0.075f);
+        float chipH = Math.max(38 * dp, p.height() * 0.12f);
         float split = p.left + p.width() * 0.5f;
-        // left: voices (4 x 3, last cell = Done), then SPACE
-        float spaceH = Math.max(44 * dp, p.height() * 0.15f);
-        voiceTitle.set(p.left + pad * 2, p.top + pad, split - pad, p.top + pad + titleH);
-        float gTop = voiceTitle.bottom, gBottom = p.bottom - spaceH - titleH - pad * 2;
-        float cw = (split - pad - (p.left + pad * 2)) / 4, rh = (gBottom - gTop) / 3;
+        float left = p.left + pad * 2;
+        // left: voices (4 x 3, last cell = Done), then OCTAVE, then SPACE
+        voiceTitle.set(left, p.top + pad, split - pad, p.top + pad + titleH);
+        float tabW = (split - pad - left) * 0.22f;  // duo: which gurdy to edit
+        for (int g = 0; g < 2; g++)
+            gurdyTabs[g].set(split - pad - (2 - g) * tabW + pad / 2, voiceTitle.top, split - pad - (1 - g) * tabW - pad / 2,
+                    voiceTitle.bottom + pad);
+        float gTop = voiceTitle.bottom + pad, gBottom = p.bottom - pad * 2 - 2 * (titleH + chipH);
+        float cw = (split - pad - left) / 4, rh = (gBottom - gTop) / 3;
         for (int i = 0; i < 12; i++) {
             int c = i % 4, r = i / 4;
-            float l = p.left + pad * 2 + c * cw, t = gTop + r * rh;
+            float l = left + c * cw, t = gTop + r * rh;
             voiceTiles[i].set(l + pad / 2, t + pad / 2, l + cw - pad / 2, t + rh - pad / 2);
         }
-        spaceTitle.set(voiceTitle.left, gBottom + pad, split - pad, gBottom + pad + titleH);
-        float sw = (split - pad - voiceTitle.left) / 5;
+        octaveTitle.set(left, gBottom, split - pad, gBottom + titleH);
+        float ow = (split - pad - left) / 4;
+        for (int i = 0; i < 4; i++)
+            octaveChips[i].set(left + i * ow + pad / 2, octaveTitle.bottom, left + (i + 1) * ow - pad / 2,
+                    octaveTitle.bottom + chipH - pad);
+        spaceTitle.set(left, octaveTitle.bottom + chipH, split - pad, octaveTitle.bottom + chipH + titleH);
+        float sw = (split - pad - left) / 5;
         for (int i = 0; i < 5; i++)
-            spaceChips[i].set(voiceTitle.left + i * sw + pad / 2, spaceTitle.bottom, voiceTitle.left + (i + 1) * sw - pad / 2,
+            spaceChips[i].set(left + i * sw + pad / 2, spaceTitle.bottom, left + (i + 1) * sw - pad / 2,
                     p.bottom - pad * 2);
         // right: harmonic drawbars, then recipes
         harmTitle.set(split + pad * 2, p.top + pad, p.right - pad * 2, p.top + pad + titleH);
-        float chipsH = spaceH;
-        float bTop = harmTitle.bottom + titleH * 0.9f, bBottom = p.bottom - chipsH - titleH * 1.1f - pad * 2;
+        float bTop = harmTitle.bottom + titleH * 0.9f, bBottom = p.bottom - chipH - titleH * 1.1f - pad * 2;
         float bw = (harmTitle.width()) / 8;
         for (int i = 0; i < 8; i++) {
             float cx = harmTitle.left + (i + 0.5f) * bw;
@@ -408,7 +506,7 @@ final class GurdyView extends View {
         }
         float rw = harmTitle.width() / 5;
         for (int i = 0; i < 5; i++)
-            recipeChips[i].set(harmTitle.left + i * rw + pad / 2, p.bottom - chipsH - pad * 2,
+            recipeChips[i].set(harmTitle.left + i * rw + pad / 2, p.bottom - chipH - pad * 2,
                     harmTitle.left + (i + 1) * rw - pad / 2, p.bottom - pad * 2);
     }
 
@@ -416,10 +514,10 @@ final class GurdyView extends View {
         return Math.max(42 * dp, region.height() * 0.16f);
     }
 
-    private void layoutRows(boolean piano) {
+    private void layoutRows(boolean piano, boolean strings) {
         float gap = 3 * dp;
-        float strH = stringStripHeight(keyRegion);
-        stringArea.set(keyRegion.left, keyRegion.bottom - strH, keyRegion.right, keyRegion.bottom);
+        float strH = strings ? stringStripHeight(keyRegion) : 0;
+        if (strings) stringArea.set(keyRegion.left, keyRegion.bottom - strH, keyRegion.right, keyRegion.bottom);
         RectF area = new RectF(keyRegion.left, keyRegion.top, keyRegion.right, keyRegion.bottom - strH - gap * 2);
         int[] scale = Music.scaleNotes(root(), mode());
         float kw = area.width() / scale.length;
@@ -451,10 +549,10 @@ final class GurdyView extends View {
         }
     }
 
-    private void layoutGrid() {
+    private void layoutGrid(boolean strings) {
         float gap = 5 * dp;
-        float strH = stringStripHeight(keyRegion);
-        stringArea.set(keyRegion.left, keyRegion.bottom - strH, keyRegion.right, keyRegion.bottom);
+        float strH = strings ? stringStripHeight(keyRegion) : 0;
+        if (strings) stringArea.set(keyRegion.left, keyRegion.bottom - strH, keyRegion.right, keyRegion.bottom);
         RectF area = new RectF(keyRegion.left, keyRegion.top, keyRegion.right, keyRegion.bottom - strH - gap);
         int[] scale = Music.scaleNotes(root(), mode());
         int cols = 5, rows = 3;
@@ -475,7 +573,7 @@ final class GurdyView extends View {
     }
 
     /** Three rings of keys fanned around the bottom (outer) corner, sized in millimetres for a thumb. */
-    private void layoutThumb() {
+    private void layoutThumb(boolean strings) {
         RectF a = keyRegion;
         float maxR = 92 * mm;
         float R = Math.min(Math.min(a.height() / 0.96f, a.width() / 0.96f), maxR);
@@ -524,7 +622,7 @@ final class GurdyView extends View {
         }
         // live string display in the free corner opposite the fan
         float left = a.left + R * 0.8f;
-        if (a.right - left > 140 * dp) stringArea.set(left, a.top, a.right, a.top + Math.min(a.height() * 0.34f, 120 * dp));
+        if (strings && a.right - left > 140 * dp) stringArea.set(left, a.top, a.right, a.top + Math.min(a.height() * 0.34f, 120 * dp));
     }
 
     // ================================================================== hit testing
@@ -538,11 +636,11 @@ final class GurdyView extends View {
                     if (k.rect.contains(x, y)) return i;
                     break;
                 case K_COLUMN:
-                    if (x >= k.rect.left - 2 * dp && x <= k.rect.right + 2 * dp && y >= keyRegion.top - 10 * dp
-                            && y <= keyRegion.bottom) return i;
+                    if (x >= k.rect.left - 2 * dp && x <= k.rect.right + 2 * dp
+                            && y >= keyRegionG[k.g].top - 10 * dp && y <= keyRegionG[k.g].bottom) return i;
                     break;
                 case K_ARC: {
-                    float dx = swapHands ? pivotX - x : x - pivotX, dy = pivotY - y;
+                    float dx = swapHands ? k.px - x : x - k.px, dy = k.py - y;
                     float r = (float) Math.sqrt(dx * dx + dy * dy);
                     float ang = (float) Math.atan2(dy, dx);
                     if (r >= k.r0 && r < k.r1 && ang >= k.a0 && ang < k.a1) return i;
@@ -560,23 +658,44 @@ final class GurdyView extends View {
 
     // ================================================================== melody
 
-    private void updateMelody(boolean haptic) {
-        int best = Integer.MIN_VALUE;
+    private void updateMelodies(boolean haptic) {
+        updateMelody(0, haptic);
+        updateMelody(1, haptic);
+    }
+
+    /**
+     * What gurdy g should sound. One note at a time (like a real gurdy): the highest pressed key
+     * wins, no key = the open string, and CHORDS adds harmony below it. Many: every held key sounds.
+     */
+    private void updateMelody(int g, boolean haptic) {
+        int[] held = new int[MAXP];
+        int n = 0;
         for (int i = 0; i < MAXP; i++) {
             int r = role[i];
-            if (r >= 0 && r < keys.size() && keys.get(r).midi > best) best = keys.get(r).midi;
+            if (r < 0 || r >= keys.size() || keys.get(r).g != g) continue;
+            int m = keys.get(r).midi;
+            boolean dup = false;
+            for (int j = 0; j < n; j++) if (held[j] == m) dup = true;
+            if (!dup) held[n++] = m;
         }
-        // like a real gurdy: the key nearest the wheel (highest) wins; no key = open string
-        int note = best == Integer.MIN_VALUE ? root() : best;
-        if (note == currentMelody && chordIdx == currentChordMode) return;
-        if (haptic && note != currentMelody && best != Integer.MIN_VALUE)
-            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-        currentMelody = note;
-        currentChordMode = chordIdx;
-        int[] notes = Music.chord(note, root(), mode(), chordIdx);
+        held = java.util.Arrays.copyOf(held, n);
+        java.util.Arrays.sort(held);
+        for (int i = 0; i < n / 2; i++) { int t = held[i]; held[i] = held[n - 1 - i]; held[n - 1 - i] = t; }  // highest first
+        int top = n == 0 ? root() : held[0];
+        int[] notes = poly && n > 1 ? java.util.Arrays.copyOf(held, Math.min(n, Instrument.MAX_NOTES))
+                : Music.chord(top, root(), mode(), chordIdx);
+        int shift = 12 * octave[g];
+        if (java.util.Arrays.equals(notes, sentNotes[g]) && shift == sentShift[g]) return;
+        boolean newNote = sentNotes[g] == null || top != currentMelody[g]
+                || (poly && n > heldNotes[g].length);
+        if (haptic && newNote && n > 0) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+        currentMelody[g] = top;
+        heldNotes[g] = poly ? held : new int[0];
+        sentNotes[g] = notes;
+        sentShift[g] = shift;
         float[] hz = new float[notes.length];
-        for (int i = 0; i < notes.length; i++) hz[i] = Music.hz(notes[i]);
-        inst.setMelody(hz);
+        for (int i = 0; i < notes.length; i++) hz[i] = Music.hz(notes[i] + shift);
+        inst.setMelody(g, hz);
     }
 
     private boolean isPressed(int keyIndex) {
@@ -664,10 +783,14 @@ final class GurdyView extends View {
                 if (v == 11) {
                     showSound = false;
                 } else if (v >= 0) {
-                    soundIdx = v;
+                    sound[editG] = v;
                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                } else if (duo && (v = hitIndex(gurdyTabs, x, y)) >= 0) {
+                    editG = v;
+                } else if ((v = hitIndex(octaveChips, x, y)) >= 0) {
+                    octave[editG] = OCTAVE_MIN + v;
                 } else if ((v = hitIndex(recipeChips, x, y)) >= 0) {
-                    System.arraycopy(RECIPES[v], 0, harm, 0, harm.length);
+                    System.arraycopy(RECIPES[v], 0, harm[editG], 0, 8);
                 } else if ((v = hitIndex(spaceChips, x, y)) >= 0) {
                     spaceIdx = v;
                 } else if (!soundPanel.contains(x, y)) {
@@ -699,9 +822,9 @@ final class GurdyView extends View {
         RectF r = drawbars[k];
         float v = (r.bottom - y) / r.height();
         v = v < 0.03f ? 0f : Math.min(1f, v);
-        if (v != harm[k]) {
-            harm[k] = v;
-            inst.setHarmonics(harm);
+        if (v != harm[editG][k]) {
+            harm[editG][k] = v;
+            inst.setHarmonics(editG, harm[editG]);
         }
     }
 
@@ -726,6 +849,11 @@ final class GurdyView extends View {
         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
     }
 
+    private int wheelAt(float x, float y) {
+        for (int g = 0; g < 2; g++) if (wheelArea[g].contains(x, y)) return g;
+        return -1;
+    }
+
     private void pointerDown(int id, float x, float y, long t) {
         if (id >= MAXP) return;
         if (hitIndex(buttons, x, y) >= 0) {
@@ -738,23 +866,31 @@ final class GurdyView extends View {
             pressLoop(lb);
             return;
         }
-        if (wheelArea.contains(x, y)) {
+        int lab = duo ? hitIndex(labelRect, x, y) : -1;
+        if (lab >= 0) {  // tap a gurdy's name: its sound panel
+            role[id] = R_IGNORE;
+            editG = lab;
+            showSound = true;
+            return;
+        }
+        int g = wheelAt(x, y);
+        if (g >= 0) {
             if (crankMode == Instrument.CRANK_AUTO) {
                 // tap the wheel = a "coup": a quick burst of speed that makes the dog buzz
-                inst.coup(System.nanoTime() + 130_000_000L);
+                inst.coup(g, System.nanoTime() + 130_000_000L);
                 role[id] = R_IGNORE;
                 return;
             }
-            if (wheelPointer < 0) {
-                wheelPointer = id;
-                role[id] = R_WHEEL;
-                lastAngle = (float) Math.atan2(y - wheelCy, x - wheelCx);
-                lastTime = t;
-                accAngle = 0;
-                accTime = 0;
-                fingerSpeed = 0;
-                lastMoveNanos = System.nanoTime();
-                inst.setCrank(true, 0, lastMoveNanos);
+            if (wheelPointer[g] < 0) {
+                wheelPointer[g] = id;
+                role[id] = R_WHEEL[g];
+                lastAngle[g] = (float) Math.atan2(y - wheelCy[g], x - wheelCx[g]);
+                lastTime[g] = t;
+                accAngle[g] = 0;
+                accTime[g] = 0;
+                fingerSpeed[g] = 0;
+                lastMoveNanos[g] = System.nanoTime();
+                inst.setCrank(g, true, 0, lastMoveNanos[g]);
             } else {
                 role[id] = R_IGNORE;
             }
@@ -762,80 +898,88 @@ final class GurdyView extends View {
         }
         int k = hitKey(x, y);
         role[id] = k >= 0 ? k : R_NONE;
-        if (k >= 0) updateMelody(true);
+        if (k >= 0) updateMelody(keys.get(k).g, true);
+    }
+
+    private int wheelOfRole(int r) {
+        return r == R_WHEEL[0] ? 0 : r == R_WHEEL[1] ? 1 : -1;
     }
 
     private void pointerMove(MotionEvent e, int p) {
         int id = e.getPointerId(p);
         if (id >= MAXP) return;
         int r = role[id];
-        if (r == R_WHEEL && id == wheelPointer) {
+        int g = wheelOfRole(r);
+        if (g >= 0 && id == wheelPointer[g]) {
             int hs = e.getHistorySize();
             for (int hh = 0; hh <= hs; hh++) {
                 float x = hh < hs ? e.getHistoricalX(p, hh) : e.getX(p);
                 float y = hh < hs ? e.getHistoricalY(p, hh) : e.getY(p);
                 long t = hh < hs ? e.getHistoricalEventTime(hh) : e.getEventTime();
-                crankSample(x, y, t);
+                crankSample(g, x, y, t);
             }
         } else if (r >= 0 || r == R_NONE) {
             float x = e.getX(p), y = e.getY(p);
             int k = hitKey(x, y);
             // sticky: a slide that drifts into a gap or past the edge of the key box keeps its note
-            if (k < 0 && r >= 0 && keyRegion.contains(x, y)) k = r;
+            if (k < 0 && r >= 0 && keyRegionG[keys.get(r).g].contains(x, y)) k = r;
             if (k != r) {
                 role[id] = k >= 0 ? k : R_NONE;
-                updateMelody(true);
+                updateMelodies(true);
             }
         }
     }
 
-    private void crankSample(float x, float y, long t) {
-        float dx = x - wheelCx, dy = y - wheelCy;
+    private void crankSample(int g, float x, float y, long t) {
+        float dx = x - wheelCx[g], dy = y - wheelCy[g];
         float dist = (float) Math.sqrt(dx * dx + dy * dy);
         float a = (float) Math.atan2(dy, dx);
-        if (dist < wheelR * 0.12f) { // too close to the axle to read an angle
-            lastAngle = a;
-            lastTime = t;
+        if (dist < wheelR[g] * 0.12f) { // too close to the axle to read an angle
+            lastAngle[g] = a;
+            lastTime[g] = t;
             return;
         }
-        float d = a - lastAngle;
+        float d = a - lastAngle[g];
         while (d > Math.PI) d -= 2 * Math.PI;
         while (d < -Math.PI) d += 2 * Math.PI;
-        accAngle += Math.abs(d);
-        accTime += t - lastTime;
-        lastAngle = a;
-        lastTime = t;
-        if (Math.abs(d) > 0.0005f) lastMoveNanos = System.nanoTime();
-        if (accTime >= 10) {
-            float rev = (float) (accAngle / (2 * Math.PI));
-            float speed = Math.min(rev / (accTime / 1000f), 6f);
-            fingerSpeed = fingerSpeed * 0.45f + speed * 0.55f;
-            accAngle = 0;
-            accTime = 0;
+        accAngle[g] += Math.abs(d);
+        accTime[g] += t - lastTime[g];
+        lastAngle[g] = a;
+        lastTime[g] = t;
+        if (Math.abs(d) > 0.0005f) lastMoveNanos[g] = System.nanoTime();
+        if (accTime[g] >= 10) {
+            float rev = (float) (accAngle[g] / (2 * Math.PI));
+            float speed = Math.min(rev / (accTime[g] / 1000f), 6f);
+            fingerSpeed[g] = fingerSpeed[g] * 0.45f + speed * 0.55f;
+            accAngle[g] = 0;
+            accTime[g] = 0;
         }
-        inst.setCrank(true, fingerSpeed, lastMoveNanos);
+        inst.setCrank(g, true, fingerSpeed[g], lastMoveNanos[g]);
     }
 
     private void pointerUp(int id, float x, float y) {
         if (id >= MAXP) return;
         int r = role[id];
         role[id] = R_NONE;
+        int g = wheelOfRole(r);
         if (r == R_BUTTON) {
             int b = hitIndex(buttons, x, y);
             if (b >= 0) pressButton(b);
-        } else if (r == R_WHEEL && id == wheelPointer) {
-            wheelPointer = -1;
-            inst.setCrank(false, fingerSpeed, lastMoveNanos);
+        } else if (g >= 0 && id == wheelPointer[g]) {
+            wheelPointer[g] = -1;
+            inst.setCrank(g, false, fingerSpeed[g], lastMoveNanos[g]);
         } else if (r >= 0) {
-            updateMelody(false);
+            updateMelodies(false);
         }
     }
 
     private void releaseAll() {
         for (int i = 0; i < MAXP; i++) role[i] = R_NONE;
-        wheelPointer = -1;
-        inst.setCrank(false, 0, 0);
-        updateMelody(false);
+        for (int g = 0; g < 2; g++) {
+            wheelPointer[g] = -1;
+            inst.setCrank(g, false, 0, 0);
+        }
+        updateMelodies(false);
     }
 
     private void pressButton(int b) {
@@ -846,7 +990,7 @@ final class GurdyView extends View {
             case B_CHORD: chordIdx = (chordIdx + 1) % Music.CHORD_NAMES.length; break;
             case B_DOG: dogIdx = (dogIdx + 1) % DOG_NAMES.length; break;
             case B_CRANK: crankMode = (crankMode + 1) % CRANK_NAMES.length; break;
-            case B_SOUND: showSound = true; break;
+            case B_SOUND: showSound = true; editG = 0; break;
             case B_MORE: showSettings = true; break;
         }
         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
@@ -860,6 +1004,8 @@ final class GurdyView extends View {
             case S_DRONE: droneOn = !droneOn; break;
             case S_MOUCHE: moucheOn = !moucheOn; break;
             case S_TROMP: trompOn = !trompOn; break;
+            case S_NOTES: poly = !poly; break;
+            case S_DUO: duo = !duo; editG = 0; break;
             case S_HANDS: swapHands = !swapHands; break;
             case S_HELP: showSettings = false; showHelp = true; break;
         }
@@ -874,11 +1020,15 @@ final class GurdyView extends View {
             case B_MODE: return Music.MODE_NAMES[modeIdx];
             case B_LAYOUT: return LAYOUT_NAMES[layoutIdx];
             case B_CHORD: return Music.CHORD_NAMES[chordIdx];
-            case B_DOG: return SOUND_BUZZES[soundIdx] ? DOG_NAMES[dogIdx] : "—";
+            case B_DOG: return anyBuzz() ? DOG_NAMES[dogIdx] : "—";
             case B_CRANK: return CRANK_NAMES[crankMode];
-            case B_SOUND: return SOUND_NAMES[soundIdx];
+            case B_SOUND: return duo ? SOUND_NAMES[sound[0]] + " + " + SOUND_NAMES[sound[1]] : SOUND_NAMES[sound[0]];
             default: return "";
         }
+    }
+
+    private boolean anyBuzz() {
+        return SOUND_BUZZES[sound[0]] || (duo && SOUND_BUZZES[sound[1]]);
     }
 
     private String tileValue(int t) {
@@ -887,6 +1037,8 @@ final class GurdyView extends View {
             case S_DRONE: return droneOn ? "On" : "Off";
             case S_MOUCHE: return moucheOn ? "On" : "Off";
             case S_TROMP: return trompOn ? "On" : "Off";
+            case S_NOTES: return poly ? "Many" : "One";
+            case S_DUO: return duo ? "On" : "Off";
             case S_HANDS: return swapHands ? "Left" : "Right";
             default: return "?";
         }
@@ -898,6 +1050,8 @@ final class GurdyView extends View {
             case S_DRONE: return droneOn;
             case S_MOUCHE: return moucheOn;
             case S_TROMP: return trompOn;
+            case S_NOTES: return poly;
+            case S_DUO: return duo;
             case S_HANDS: return swapHands;
             default: return false;
         }
@@ -910,13 +1064,17 @@ final class GurdyView extends View {
         c.drawColor(BG);
         float t = (System.nanoTime() - startNanos) / 1e9f;
         inst.readState(state);
-        float speed = state[0], angle = state[1], level = state[2], buzz = state[3];
-        if (!SOUND_BUZZES[soundIdx]) buzz = 0; // this voice has no buzzing bridge
+        float level = state[2], buzz = SOUND_BUZZES[sound[0]] ? state[3] : 0;
 
         drawButtons(c);
         drawKeys(c);
         if (!stringArea.isEmpty()) drawStrings(c, t, level, buzz);
-        drawWheel(c, speed, angle, buzz);
+        for (int g = 0; g < (duo ? 2 : 1); g++) {
+            int o = Instrument.STATE_GURDY[g];
+            // voices without the buzzing bridge never buzz
+            drawWheel(c, g, state[o], state[o + 1], SOUND_BUZZES[sound[g]] ? state[o + 3] : 0);
+        }
+        if (duo) drawDuoLabels(c);
         drawLooper(c);
         if (showSettings) drawSettings(c);
         if (showSound) drawSoundPanel(c);
@@ -955,7 +1113,7 @@ final class GurdyView extends View {
                 continue;
             }
             boolean lit = (i == B_CHORD && chordIdx != 0) || (i == B_CRANK && crankMode != Instrument.CRANK_HAND)
-                    || (i == B_SOUND && soundIdx != 0);
+                    || (i == B_SOUND && (sound[0] != 0 || duo));
             drawPanelButton(c, r, lit, B_CAPTIONS[i], buttonValue(i));
         }
     }
@@ -963,23 +1121,36 @@ final class GurdyView extends View {
     private void drawKeys(Canvas c) {
         int root = root();
         int[] mode = mode();
-        if (layoutIdx != LAYOUT_THUMB) {
-            if (boxShader == null)
-                boxShader = new LinearGradient(0, keyRegion.top, 0, keyRegion.bottom, WOOD_DARK, 0xFF3A2210,
-                        Shader.TileMode.CLAMP);
-            fill.setShader(boxShader);
-            tmp.set(keyRegion.left - 3 * dp, keyRegion.top - 3 * dp, keyRegion.right + 3 * dp, keyRegion.bottom + 3 * dp);
-            c.drawRoundRect(tmp, 12 * dp, 12 * dp, fill);
-            fill.setShader(null);
-        } else {
-            // a faint thumb-reach guide behind the fan
-            fill.setShader(null);
-            fill.setColor(0xFF22160D);
-            float R = keys.isEmpty() ? 0 : keys.get(keys.size() - 1).r1;
-            c.drawCircle(pivotX, pivotY, R + 6 * dp, fill);
+        for (int g = 0; g < 2; g++) {
+            RectF kr = keyRegionG[g];
+            if (kr.isEmpty()) continue;
+            if (layoutIdx != LAYOUT_THUMB) {
+                if (boxShader == null)
+                    boxShader = new LinearGradient(0, kr.top, 0, kr.bottom, WOOD_DARK, 0xFF3A2210,
+                            Shader.TileMode.CLAMP);
+                fill.setShader(boxShader);
+                tmp.set(kr.left - 3 * dp, kr.top - 3 * dp, kr.right + 3 * dp, kr.bottom + 3 * dp);
+                c.drawRoundRect(tmp, 12 * dp, 12 * dp, fill);
+                fill.setShader(null);
+            } else {
+                // a faint thumb-reach guide behind the fan
+                fill.setShader(null);
+                fill.setColor(0xFF22160D);
+                Key outer = null;
+                for (Key k : keys) if (k.g == g) outer = k;
+                if (outer != null) {
+                    c.save();
+                    c.clipRect(kr.left - 6 * dp, kr.top - 6 * dp, kr.right + 6 * dp, h);
+                    c.drawCircle(outer.px, outer.py, outer.r1 + 6 * dp, fill);
+                    c.restore();
+                }
+            }
         }
-        int[] chord = chordIdx != 0 && currentMelody != Integer.MIN_VALUE
-                ? Music.chord(currentMelody, root, mode, chordIdx) : null;
+        // harmony markers per gurdy (when one note is playing with CHORDS)
+        int[][] chord = new int[2][];
+        for (int g = 0; g < 2; g++)
+            if (chordIdx != 0 && currentMelody[g] != Integer.MIN_VALUE && heldNotes[g].length < 2)
+                chord[g] = Music.chord(currentMelody[g], root, mode, chordIdx);
 
         // raised (Piano) keys come first in the list so they win hit tests, but must be drawn last
         for (int pass = 0; pass < 2; pass++)
@@ -987,7 +1158,7 @@ final class GurdyView extends View {
             Key k = keys.get(i);
             if ((k.kind == K_UPPER) != (pass == 1)) continue;
             boolean pressed = isPressed(i);
-            boolean sounding = k.midi == currentMelody;
+            boolean sounding = k.midi == currentMelody[k.g] || contains(heldNotes[k.g], k.midi);
             boolean isRoot = Music.mod(k.midi - root, 12) == 0;
             boolean upper = k.kind == K_UPPER;
             int base = upper ? 0xFF120E0C : (isRoot ? 0xFF3B2A1E : EBONY);
@@ -1021,9 +1192,10 @@ final class GurdyView extends View {
             }
 
             // harmony markers: which notes the chord voices are playing
-            if (chord != null) {
-                for (int v = 1; v < chord.length; v++) {
-                    if (chord[v] != k.midi) continue;
+            int[] ch = chord[k.g];
+            if (ch != null) {
+                for (int v = 1; v < ch.length; v++) {
+                    if (ch[v] != k.midi) continue;
                     fill.setColor(0xCCE8553A);
                     float my = k.kind == K_COLUMN ? k.rect.top + k.rect.height() * 0.2f
                             : (upper ? k.rect.top + k.rect.height() * 0.62f : nameY + ts * 0.55f);
@@ -1031,6 +1203,30 @@ final class GurdyView extends View {
                 }
             }
         }
+    }
+
+    private static boolean contains(int[] a, int v) {
+        for (int x : a) if (x == v) return true;
+        return false;
+    }
+
+    /** Duo: each gurdy's name and settings above its keys (tap to change them), and a divider. */
+    private void drawDuoLabels(Canvas c) {
+        stroke.setStrokeWidth(2 * dp);
+        stroke.setColor(0xFF3A2614);
+        c.drawLine(dividerX, buttons[0].bottom + 8 * dp, dividerX, h - 6 * dp, stroke);
+        for (int g = 0; g < 2; g++) {
+            RectF r = labelRect[g];
+            String[] octWords = {" · 2 octaves lower", " · octave lower", "", " · octave higher"};
+            String oct = octWords[octave[g] - OCTAVE_MIN];
+            String s = "GURDY " + (g + 1) + "  ·  " + SOUND_NAMES[sound[g]] + oct + "  ✎";
+            text.setTextAlign(swapHands ? Paint.Align.RIGHT : Paint.Align.LEFT);
+            text.setTextSize(Math.min(14 * dp, r.height() * 0.62f));
+            fitText(s, r.width() - 8 * dp);
+            text.setColor(g == 0 ? AMBER : 0xFF8FD3C8);
+            c.drawText(s, swapHands ? r.right - 4 * dp : r.left + 4 * dp, r.centerY() + text.getTextSize() * 0.35f, text);
+        }
+        text.setTextAlign(Paint.Align.CENTER);
     }
 
     private void drawStrings(Canvas c, float t, float level, float buzz) {
@@ -1048,7 +1244,7 @@ final class GurdyView extends View {
             text.setTextSize(Math.min(rowH * 0.62f, 13 * dp));
             text.setColor(on[s] ? CREAM : 0xFF5A4A3A);
             String label = names[s];
-            if (s == 0 && currentMelody != Integer.MIN_VALUE) label = Music.name(currentMelody) + " melody";
+            if (s == 0 && currentMelody[0] != Integer.MIN_VALUE) label = Music.name(currentMelody[0]) + " melody";
             c.drawText(label, a.left + 8 * dp, y + text.getTextSize() * 0.35f, text);
             float x0 = a.left + labelW + 10 * dp, x1 = a.right - 8 * dp;
             float amp = on[s] ? level * rowH * 0.32f : 0f;
@@ -1072,8 +1268,8 @@ final class GurdyView extends View {
         text.setTextAlign(Paint.Align.CENTER);
     }
 
-    private void drawWheel(Canvas c, float speed, float ang, float buzz) {
-        float cx = wheelCx, cy = wheelCy, R = wheelR;
+    private void drawWheel(Canvas c, int g, float speed, float ang, float buzz) {
+        float cx = wheelCx[g], cy = wheelCy[g], R = wheelR[g];
 
         // speed meter arc around the wheel
         float meterR = R * 1.1f;
@@ -1087,7 +1283,7 @@ final class GurdyView extends View {
         boolean buzzing = buzz > 0.05f && trompOn;
         stroke.setColor(buzzing ? RED : AMBER);
         if (sweep > 0.5f) c.drawArc(tmp, 135, sweep, false, stroke);
-        if (trompOn && SOUND_BUZZES[soundIdx]) { // buzz threshold tick
+        if (trompOn && SOUND_BUZZES[sound[g]]) { // buzz threshold tick
             double rad = Math.toRadians(135 + Math.min(DOG_THRESH[dogIdx] / maxS, 1f) * 270f);
             stroke.setStrokeWidth(3 * dp);
             stroke.setColor(RED);
@@ -1097,10 +1293,8 @@ final class GurdyView extends View {
         stroke.setStrokeCap(Paint.Cap.BUTT);
 
         // wheel disc
-        if (wheelShader == null)
-            wheelShader = new RadialGradient(cx - R * 0.3f, cy - R * 0.3f, R * 1.4f, WOOD_LIGHT, WOOD_DARK,
-                    Shader.TileMode.CLAMP);
-        fill.setShader(wheelShader);
+        fill.setShader(new RadialGradient(cx - R * 0.3f, cy - R * 0.3f, R * 1.4f, WOOD_LIGHT, WOOD_DARK,
+                Shader.TileMode.CLAMP));
         c.drawCircle(cx, cy, R, fill);
         fill.setShader(null);
         stroke.setStrokeWidth(4 * dp);
@@ -1181,10 +1375,10 @@ final class GurdyView extends View {
             String info = st == Instrument.LOOP_RECORDING ? String.format(Locale.US, "recording %.1f s", secs)
                     : String.format(Locale.US, "%.1f s · %d layer%s", secs, layers, layers == 1 ? "" : "s");
             // in the free top corner of the wheel area, clear of the speed ring
+            RectF wa = wheelArea[duo ? 1 : 0];
             boolean leftCorner = !swapHands;
             text.setTextAlign(leftCorner ? Paint.Align.LEFT : Paint.Align.RIGHT);
-            c.drawText(info, leftCorner ? wheelArea.left + 4 * dp : wheelArea.right - 4 * dp,
-                    wheelArea.top + text.getTextSize() * 1.3f, text);
+            c.drawText(info, leftCorner ? wa.left + 4 * dp : wa.right - 4 * dp, wa.top + text.getTextSize() * 1.3f, text);
             text.setTextAlign(Paint.Align.CENTER);
         }
         stroke.setStrokeCap(Paint.Cap.BUTT);
@@ -1217,16 +1411,23 @@ final class GurdyView extends View {
         stroke.setColor(WOOD_DARK);
         c.drawRoundRect(soundPanel, 16 * dp, 16 * dp, stroke);
 
-        drawTitle(c, voiceTitle, "VOICE");
+        drawTitle(c, voiceTitle, duo ? "VOICE · settings for" : "VOICE");
+        if (duo)
+            for (int g = 0; g < 2; g++) drawPanelButton(c, gurdyTabs[g], g == editG, "", "Gurdy " + (g + 1));
         for (int i = 0; i < 12; i++) {
             boolean done = i == 11;
             String cap = done ? "" : (SOUND_BUZZES[i] ? "buzz" : "");
-            drawPanelButton(c, voiceTiles[i], !done && i == soundIdx, cap, done ? "Done ✓" : SOUND_NAMES[i]);
+            drawPanelButton(c, voiceTiles[i], !done && i == sound[editG], cap, done ? "Done ✓" : SOUND_NAMES[i]);
         }
-        drawTitle(c, spaceTitle, "SPACE (room around the sound)");
+        drawTitle(c, octaveTitle, "OCTAVE of the keys (lower = deeper)");
+        for (int i = 0; i < 4; i++)
+            drawPanelButton(c, octaveChips[i], OCTAVE_MIN + i == octave[editG], "", OCTAVE_NAMES[i]);
+        drawTitle(c, spaceTitle, duo ? "SPACE (both gurdies)" : "SPACE (room around the sound)");
         for (int i = 0; i < 5; i++) drawPanelButton(c, spaceChips[i], i == spaceIdx, "", SPACE_NAMES[i]);
 
-        drawTitle(c, harmTitle, "HARMONICS added to the melody (drag the bars)");
+        drawTitle(c, harmTitle, duo ? "HARMONICS for gurdy " + (editG + 1) + " (drag the bars)"
+                : "HARMONICS added to the melody (drag the bars)");
+        float[] harm = this.harm[editG];
         for (int i = 0; i < 8; i++) {
             RectF r = drawbars[i];
             fill.setColor(0xFF120C08);
@@ -1292,13 +1493,14 @@ final class GurdyView extends View {
                 side + " THUMB: circle on the wheel. No spin = no sound; faster = louder.",
                 "  CRANK: Hand (stops when you stop), Flywheel (flick it, it keeps going), Auto.",
                 other + " THUMB: the fan of keys. Sweep along a curve for a scale run;",
-                "  the next row out continues where the last one ended. Highest key wins.",
+                "  the next row out continues where the last one ended. Highest key wins",
+                "  (or set MORE → NOTES AT ONCE: Many to hold several notes together).",
                 "SLIDING CHORDS: set CHORDS to Duet/Triad/Fifths and slide along the keys.",
                 "BUZZ: spin faster than the red tick (or tap the wheel in Auto) to buzz.",
-                "SOUND: 11 voices, the room (SPACE), and HARMONICS: drag the bars to add overtones.",
+                "SOUND: 11 voices, OCTAVE (go lower), SPACE, and HARMONICS: drag the bars.",
                 "LOOP (above the wheel): Record, then Close loop; Add layer to stack more on top.",
                 "KEYBOARD: Thumb fan, Grid pads, Rows, or Piano (all 12 notes).",
-                "MORE: drones on/off, smooth slides, crank on the left side.",
+                "MORE: SECOND GURDY (two side by side), drones, slides, crank side.",
                 "#Tap anywhere to start",
         };
         float ts = Math.min(19 * dp, tmp.height() / (lines.length * 1.75f));

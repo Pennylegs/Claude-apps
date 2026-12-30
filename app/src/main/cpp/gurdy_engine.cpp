@@ -21,7 +21,7 @@ int64_t nowNanos() {
 
 class Engine : public oboe::AudioStreamDataCallback, public oboe::AudioStreamErrorCallback {
 public:
-    gurdy::Synth synth{48000.f};
+    gurdy::Band band{48000.f};
 
     bool start() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -42,7 +42,7 @@ public:
         const int64_t now = nowNanos();
         for (int done = 0; done < frames;) {  // in chunks that fit the preallocated buffers
             const int n = std::min(frames - done, kChunk);
-            synth.render(left_.data(), right_.data(), n, now);
+            band.render(left_.data(), right_.data(), n, now);
             float* o = out + done * ch;
             for (int i = 0; i < n; i++) {
                 if (ch == 1) {
@@ -92,7 +92,7 @@ private:
             stream_.reset();
             return false;
         }
-        synth.setSampleRate(float(stream_->getSampleRate()));
+        band.setSampleRate(float(stream_->getSampleRate()));
         tuner_ = std::make_unique<oboe::LatencyTuner>(*stream_);
         if (stream_->requestStart() != oboe::Result::OK) {
             closeLocked();
@@ -123,9 +123,13 @@ Engine* engine() {
 JNI(jboolean, nStart)(JNIEnv*, jclass) { return engine()->start(); }
 JNI(void, nStop)(JNIEnv*, jclass) { engine()->stop(); }
 
-JNI(void, nSetMelody)(JNIEnv* env, jclass, jfloatArray hz) {
-    auto& s = engine()->synth;
+// Gurdy 0 or 1 (the second gurdy, heard in duo mode).
+gurdy::Synth& gurdyAt(jint g) { return engine()->band.gurdy[g == 1 ? 1 : 0]; }
+
+JNI(void, nSetMelody)(JNIEnv* env, jclass, jint g, jfloatArray hz) {
+    auto& s = gurdyAt(g);
     const jsize n = std::min<jsize>(env->GetArrayLength(hz), gurdy::Synth::kMaxVoices);
+    if (n <= 0) return;
     jfloat buf[gurdy::Synth::kMaxVoices];
     env->GetFloatArrayRegion(hz, 0, n, buf);
     for (int i = 0; i < n; i++) s.melodyHz[i].store(buf[i], std::memory_order_relaxed);
@@ -133,15 +137,16 @@ JNI(void, nSetMelody)(JNIEnv* env, jclass, jfloatArray hz) {
 }
 
 JNI(void, nSetDrones)(JNIEnv*, jclass, jfloat drone, jfloat mouche, jfloat tromp) {
-    auto& s = engine()->synth;
-    s.droneHz = drone;
-    s.moucheHz = mouche;
-    s.trompHz = tromp;
+    for (auto& s : engine()->band.gurdy) {
+        s.droneHz = drone;
+        s.moucheHz = mouche;
+        s.trompHz = tromp;
+    }
 }
 
-JNI(void, nSetOptions)(JNIEnv*, jclass, jboolean droneOn, jboolean moucheOn, jboolean trompOn,
+JNI(void, nSetOptions)(JNIEnv*, jclass, jint g, jboolean droneOn, jboolean moucheOn, jboolean trompOn,
                        jboolean glide, jint crankMode, jfloat buzzThreshold) {
-    auto& s = engine()->synth;
+    auto& s = gurdyAt(g);
     s.droneOn = droneOn;
     s.moucheOn = moucheOn;
     s.trompOn = trompOn;
@@ -150,21 +155,21 @@ JNI(void, nSetOptions)(JNIEnv*, jclass, jboolean droneOn, jboolean moucheOn, jbo
     s.buzzThreshold = buzzThreshold;
 }
 
-JNI(void, nSetCrank)(JNIEnv*, jclass, jboolean touching, jfloat fingerSpeed, jlong lastMoveNanos) {
-    auto& s = engine()->synth;
+JNI(void, nSetCrank)(JNIEnv*, jclass, jint g, jboolean touching, jfloat fingerSpeed, jlong lastMoveNanos) {
+    auto& s = gurdyAt(g);
     s.fingerSpeed = fingerSpeed;
     s.lastMoveNanos = lastMoveNanos;
     s.touching = touching;
 }
 
-JNI(void, nSetSound)(JNIEnv*, jclass, jint index) {
-    engine()->synth.preset = std::max(0, std::min(int(index), gurdy::kPresetCount - 1));
+JNI(void, nSetSound)(JNIEnv*, jclass, jint g, jint index) {
+    gurdyAt(g).preset = std::max(0, std::min(int(index), gurdy::kPresetCount - 1));
 }
 
-JNI(void, nCoup)(JNIEnv*, jclass, jlong untilNanos) { engine()->synth.coupUntilNanos = untilNanos; }
+JNI(void, nCoup)(JNIEnv*, jclass, jint g, jlong untilNanos) { gurdyAt(g).coupUntilNanos = untilNanos; }
 
-JNI(void, nSetHarmonics)(JNIEnv* env, jclass, jfloatArray levels) {
-    auto& s = engine()->synth;
+JNI(void, nSetHarmonics)(JNIEnv* env, jclass, jint g, jfloatArray levels) {
+    auto& s = gurdyAt(g);
     const jsize n = std::min<jsize>(env->GetArrayLength(levels), gurdy::Synth::kHarmonics);
     jfloat buf[gurdy::Synth::kHarmonics];
     env->GetFloatArrayRegion(levels, 0, n, buf);
@@ -172,15 +177,22 @@ JNI(void, nSetHarmonics)(JNIEnv* env, jclass, jfloatArray levels) {
 }
 
 JNI(void, nSetSpace)(JNIEnv*, jclass, jint space) {
-    engine()->synth.space = std::max(0, std::min(int(space), gurdy::Synth::kSpaces - 1));
+    const int sp = std::max(0, std::min(int(space), gurdy::Synth::kSpaces - 1));
+    for (auto& s : engine()->band.gurdy) s.space = sp;
 }
 
-JNI(void, nLoop)(JNIEnv*, jclass, jint command) { engine()->synth.loopCommand(command); }
+JNI(void, nSetDuo)(JNIEnv*, jclass, jboolean on) { engine()->band.duo = on; }
 
+JNI(void, nLoop)(JNIEnv*, jclass, jint command) { engine()->band.loopCommand(command); }
+
+// {gurdy 0: speed, angle, level, buzz; loop: state, position, seconds, layers; gurdy 1: speed, angle, level, buzz}
 JNI(void, nReadState)(JNIEnv* env, jclass, jfloatArray out) {
-    auto& s = engine()->synth;
-    jfloat v[8] = {s.wheelSpeed.load(), s.wheelAngle.load(), s.level.load(), s.buzz.load(),
-                   float(s.loopState.load()), s.loopPosition.load(), s.loopSeconds.load(),
-                   float(s.loopLayers.load())};
-    env->SetFloatArrayRegion(out, 0, std::min<jsize>(8, env->GetArrayLength(out)), v);
+    auto& b = engine()->band;
+    auto& g0 = b.gurdy[0];
+    auto& g1 = b.gurdy[1];
+    jfloat v[12] = {g0.wheelSpeed.load(), g0.wheelAngle.load(), g0.level.load(), g0.buzz.load(),
+                    float(b.loopState.load()), b.loopPosition.load(), b.loopSeconds.load(),
+                    float(b.loopLayers.load()),
+                    g1.wheelSpeed.load(), g1.wheelAngle.load(), g1.level.load(), g1.buzz.load()};
+    env->SetFloatArrayRegion(out, 0, std::min<jsize>(12, env->GetArrayLength(out)), v);
 }
